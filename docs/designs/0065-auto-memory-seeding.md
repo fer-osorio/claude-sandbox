@@ -537,7 +537,7 @@ One logical change per commit, on a branch, referencing the issue.
    `start.sh`-launched container (step-zero Q-12), so nothing below is blocked
    on it. To re-run after a Claude Code upgrade: start a session with
    `./start.sh`, log into it, then run
-   `./check-auto-memory.sh deny-scope <container-name>` from the host. The probe
+   `./diagnostics/check-auto-memory.sh deny-scope <container-name>` from the host. The probe
    reuses that session's login — there is no API key in this project's launch
    path to pass instead. Two documentation commits
    fall out of this step and may land independently of the rest:

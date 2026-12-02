@@ -1,7 +1,25 @@
 # Egress only through the proxy
 
 ## Status
-Accepted
+Accepted (amended 2026-12-02)
+
+## Corrections
+
+Factual corrections only, dated. Where a correction changes what a decision
+covers, the decision is revised in place and marked with the date.
+
+**2026-12-02: step 1's stack was not recorded.** It was Debian 13 under
+WSL2: Podman 5.4.2, aardvark-dns 1.14.0, netavark 1.14.0, read on the same
+host on 2026-12-01. The observations in "Step 1 result" stand for that
+stack.
+
+**2026-12-02: "on rootless Podman" was too broad.** Decision 3, Context and
+the STRIDE table generalised step 1's NXDOMAIN to rootless Podman. On
+aardvark-dns 1.4.0 (Ubuntu 24.04, Podman 4.9.3) the internal network's
+resolver forwards external names; see "Host checks". Decision 3 is affected
+and is revised in place; so are the Context line, the diagram label and the
+STRIDE row that repeated the claim. The direct-route decisions (1, 2, 4) are
+not affected.
 
 ## Context
 
@@ -31,7 +49,9 @@ After, there is one:
 1. session → Squid → internet. The session's network, `claude-net`, has no
    route out; Squid is the only member of both networks.
 2. DNS is a second possible way out. On an internal network the resolver
-   does not answer external names (implementation step 1, decision 3).
+   does not answer external names on aardvark-dns 1.14.0 and 1.16.0; on
+   1.4.0 it forwards them, and that case is #205 (decision 3, revised
+   2026-12-02).
 
 ```mermaid
 flowchart LR
@@ -63,7 +83,7 @@ flowchart LR
         as -- "HTTPS_PROXY" --> ap
         ap --- ap2
         ap2 -- "allowlisted only" --> ai
-        as -. "DNS: NXDOMAIN for external names" .-> adns
+        as -. "DNS: no answer for external names (aardvark-dns 1.14+ observed; 1.4.0 forwards, #205)" .-> adns
     end
 ```
 
@@ -118,6 +138,24 @@ flowchart LR
    (`--disable-dns`) and the proxy's address passed with `--add-host`;
    `--dns` alone is not enough, because a session can query the network's
    resolver by address.
+
+   **Revised 2026-12-02: scope narrowed to the direct route.** The host
+   checks found a stack whose resolver forwards: aardvark-dns 1.4.0. This
+   design closes the direct route on every stack tested, and DNS only where
+   the resolver does not forward, observed on aardvark-dns 1.14.0 and
+   1.16.0. The version at which forwarding stops is not known.
+   - DNS on a forwarding resolver is #205. The fallback above stays recorded
+     as a candidate; choosing it, or another remedy, belongs to #205.
+   - #200's acceptance asks for the direct connection to fail, so this
+     design still closes #200.
+   - S-12 is unchanged. It fails on a forwarding stack, and that failure is
+     the signal #205 needs, so it is neither skipped nor retagged. CI runs
+     aardvark-dns 1.16.0 and does not see it; a host run does.
+   - IPv6 is out of scope. The networks are created without `--ipv6`, so
+     the engines give them no IPv6 address, and S-12 probes an IPv4 literal
+     only. On 1.4.0, where `docs.rs` resolved inside the session, the direct
+     connection by name still failed with curl exit 7. No test asserts the
+     absence of an IPv6 route.
 4. **Tested, not documented.** Two tests, both written first and seen
    failing on the current setup:
    - A container test, from a client on `claude-net`: a direct TCP
@@ -171,11 +209,34 @@ container, and the proxy is a member of a non-internal network. If that
 changes, Squid fails to resolve and the launch fails closed rather than
 open. The S-group, run on the new topology, would surface it.
 
+### Host checks
+
+Run on the operator's hosts, 2026-11-30 to 2026-12-02, after CI (run
+46051455171) passed on a fresh runner. Rootless Podman on WSL2. The DNS
+probe used throwaway networks, an internal one and a plain-bridge control,
+and sent the query S-12 sends, read from `tests/test_squid_isolation.bats`;
+three rounds per stack.
+
+| Check | Ubuntu 24.04: Podman 4.9.3, aardvark-dns 1.4.0 | Debian 13: Podman 5.4.2, aardvark-dns 1.14.0 |
+|---|---|---|
+| S-12 on the pre-existing routable `claude-net` | Fails: direct connection to `1.1.1.1`, curl exit 0 | Fails: same |
+| S-1 to S-11 after migrating `claude-net` | Pass | Not yet run |
+| S-12 after migrating `claude-net` | Fails on DNS only: `1.1.1.1` exit 7, `docs.rs` exit 7, resolver answered `docs.rs` with 4 records | Not yet run |
+| DNS probe, internal network's resolver | 4 answers in 3/3 rounds; `getent hosts docs.rs` resolves | 0 answers in 3/3 rounds; `getent` exit 2 |
+| DNS probe, positive control | 4 answers | 4 answers |
+
+The CI runner's stack is Ubuntu 26.04.1, Podman 5.7.0, aardvark-dns 1.16.0,
+netavark 1.16.1; S-12 passes there.
+
+S-12 was seen failing for #200 on both hosts before the migration, so the
+test detects the route it was written for. The probe's positive control
+makes the Debian result an observation rather than step 1's inference.
+
 ## STRIDE impact
 
 | Threat | Change |
 |---|---|
-| **Information Disclosure (I)** | The direct route closes: egress is only via Squid's allowlist, which becomes the control the security plan says it is. DNS exfiltration closes too, as observed in step 1 and asserted by the test of decision 4. What remains is the existing blind-tunnel class through allowlisted hosts (Change 24). |
+| **Information Disclosure (I)** | The direct route closes: egress is only via Squid's allowlist, which becomes the control the security plan says it is. DNS exfiltration closes where the internal network's resolver does not forward, observed on aardvark-dns 1.14.0 and 1.16.0 and asserted by the test of decision 4; on 1.4.0 it stays open (#205; revised 2026-12-02). What remains besides is the existing blind-tunnel class through allowlisted hosts (Change 24). |
 | **Repudiation (R)** | Every outbound connection now produces an access-log line, because there is no other way out. |
 | **Tampering (T)** | Third-party code run in a session (`build.rs`, lifecycle scripts) can no longer fetch from arbitrary hosts. |
 | **Denial of Service (D)** | A host on the old network cannot start a session until it recreates `claude-net`. Deliberate: running on it would be running without the control. |
@@ -195,6 +256,8 @@ already was for proxied traffic.
   spike and the S-group, run on the new topology, would surface one.
 - One more network to create in CI and in `BUILDING.md`.
 - Test setup grows: the test proxy needs the second network.
+- On a host with aardvark-dns 1.4.0, DNS stays a way out and S-12 fails
+  there until #205 closes. CI does not show it (revised 2026-12-02).
 
 ## Alternatives considered
 
@@ -252,3 +315,12 @@ Files expected to change. The concrete set is settled in implementation;
    creates `claude-net` as internal; CI creates both networks; floor raised.
 5. `docs:` `BUILDING.md`, user guide, security plan §2.8, Squid guide,
    changelog Change 30 (closes #200).
+6. Amendment of 2026-12-02, after the host checks:
+   1. `docs:` this document: corrections, decision 3 narrowed, host checks
+      recorded (#205).
+   2. `docs:` the DNS claim narrowed to the stacks observed (#205), in
+      `docs/claude-code-security-plan.md` §2.8 and Change 30 of
+      `docs/claude-code-security-plan-changelog.md` (its Information
+      Disclosure row, and a residual entry pointing to #205).
+   3. Before merge: Debian checks 2 and 3 (migration, then a real session);
+      the "Not yet run" cells above are filled from them.

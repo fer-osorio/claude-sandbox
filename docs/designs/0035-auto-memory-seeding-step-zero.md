@@ -87,7 +87,7 @@ exposure surfaced by this research".
 
 ## Method
 
-`check-auto-memory.sh` (repo root) is the diagnostic used for the
+`diagnostics/check-auto-memory.sh` is the diagnostic used for the
 observational findings. Three subcommands: `version` (CLI version against
 the feature gate), `config` (whether the CLI recognizes auto-memory
 concepts), `behavior` (inspects a live container's memory directories and
@@ -708,7 +708,7 @@ All five round-trip tests originally listed here are now resolved.
 - `docs/designs/0003-global-layer-injection.md` §9 — the standing decision
   against write-back persistence.
 - `docs/designs/docs-as-code-workflow.md` §3 — Case E obligations.
-- `check-auto-memory.sh` (repo root) — the diagnostic used here.
+- `diagnostics/check-auto-memory.sh` — the diagnostic used here.
 - `code.claude.com/docs/en/memory` and `.../settings-reference` — primary
   documentation, read 2026-08-31.
 - Upstream issues #46050 (topic files not read proactively), #63903 and

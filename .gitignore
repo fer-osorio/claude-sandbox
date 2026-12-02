@@ -6,7 +6,7 @@
 # lib/config.sh refuses but an add -A would otherwise stage.
 config.local.sh
 
-# Diagnostic output from check-auto-memory.sh — regenerated on every run,
+# Diagnostic output from diagnostics/check-auto-memory.sh — regenerated on every run,
 # and its contents are environment-specific (container names, session IDs,
 # whatever a live session happened to record). Findings worth keeping are
 # transcribed into docs/designs/0035-auto-memory-seeding-step-zero.md instead.
@@ -34,3 +34,8 @@ docs/tmp/
 # with a leading slash so it cannot swallow a tmp/ anywhere else in the
 # tree. Content that earns a home is authored into one, not moved here.
 /tmp/
+
+# Reports from diagnostics/dns-probe.sh, written to the directory it is run
+# from. Results worth keeping are transcribed into
+# docs/designs/0200-egress-only-through-the-proxy.md §Host checks or #205.
+dns-probe-*.txt

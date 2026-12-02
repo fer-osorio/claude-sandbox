@@ -1,5 +1,5 @@
 # lib/config.sh — config layers 2 and 3, and the project registry. Sourced by
-# start.sh, creds.sh, build.sh and check-auto-memory.sh; see
+# start.sh, creds.sh, build.sh and diagnostics/check-auto-memory.sh; see
 # docs/designs/0147-cli-credential-input-and-ergonomics.md. The layers live in
 # config/ (docs/designs/0189-profile-realignment-and-layout.md).
 #

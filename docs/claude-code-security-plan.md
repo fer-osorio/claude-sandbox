@@ -265,7 +265,7 @@ docker network create --internal claude-net
 docker network create claude-egress
 ```
 
-`claude-net` is internal, so it has no route out. Every session joins it and nothing else. The Squid proxy joins both networks, which makes it the only path from a session to the internet: a client that ignores `HTTPS_PROXY` reaches nothing. `start.sh` refuses to launch on a `claude-net` that is not internal, and S-12 asserts from a session image that no direct connection and no external DNS answer get out. See `docs/designs/0200-egress-only-through-the-proxy.md` and Change 30.
+`claude-net` is internal, so it has no route out. Every session joins it and nothing else. The Squid proxy joins both networks, which makes it the only path from a session to the internet: a client that ignores `HTTPS_PROXY` reaches nothing. `start.sh` refuses to launch on a `claude-net` that is not internal, and S-12 asserts from a session image that no direct connection and no external DNS answer get out. The DNS half holds only where the network's resolver does not forward external names: observed on aardvark-dns 1.14.0 and 1.16.0, not on 1.4.0, where DNS is still a way out (#205). See `docs/designs/0200-egress-only-through-the-proxy.md` and Change 30.
 
 These networks are created once and reused by every project container. What varies per project is which endpoints you allow through the proxy via the Squid configuration — not the networks themselves.
 

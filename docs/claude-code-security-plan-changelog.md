@@ -1299,7 +1299,7 @@ sockets.
 
 | Threat (STRIDE) | Change |
 |---|---|
-| **Information Disclosure (I)** | The direct route closes, so egress is only through the allowlist. DNS closes too: on rootless Podman the internal network's resolver answers external names with NXDOMAIN, also when queried directly. What remains is the blind-tunnel class through allowlisted hosts (Change 24). |
+| **Information Disclosure (I)** | The direct route closes, so egress is only through the allowlist. DNS closes where the internal network's resolver does not forward external names, observed on aardvark-dns 1.14.0 and 1.16.0, also when queried directly. On aardvark-dns 1.4.0 it forwards them, so DNS stays a way out there (#205). What remains is the blind-tunnel class through allowlisted hosts (Change 24). |
 | **Repudiation (R)** | Every outbound connection now leaves an access-log line, because there is no other way out. |
 | **Tampering (T)** | Third-party code run in a session can no longer fetch from arbitrary hosts. |
 | **Denial of Service (D)** | A host whose `claude-net` predates this change cannot start a session until it recreates the network. Deliberate: running on it would be running without the control. |
@@ -1316,6 +1316,10 @@ and the order of the proxy's two networks. C-50 was seen failing on the
 commit before the fix.
 
 **Residual, not yet closed:**
+- **DNS is open on aardvark-dns 1.4.0** (Ubuntu 24.04, Podman 4.9.3): the
+  internal network's resolver forwards external names, and S-12 fails on
+  that stack. CI runs 1.16.0 and does not show it. The version at which
+  forwarding stops is not known. Tracked in #205.
 - **Docker is untested.** The spike and the container tier ran on rootless
   Podman. S-12 runs on whichever engine the suite is given, so a Docker run
   would show it.

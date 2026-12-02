@@ -6,7 +6,7 @@
 # lib/config.sh refuses but an add -A would otherwise stage.
 config.local.sh
 
-# Diagnostic output from check-auto-memory.sh — regenerated on every run,
+# Diagnostic output from diagnostics/check-auto-memory.sh — regenerated on every run,
 # and its contents are environment-specific (container names, session IDs,
 # whatever a live session happened to record). Findings worth keeping are
 # transcribed into docs/designs/0035-auto-memory-seeding-step-zero.md instead.

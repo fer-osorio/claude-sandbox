@@ -40,7 +40,7 @@ SANDBOX_DIR="$(cd "${BATS_TEST_DIRNAME}/.." && pwd)"
     [ ! -e "${SANDBOX_DIR}/settings.json" ]
 
     # Enforcement still needs a live turn, and therefore credentials that
-    # SDD §7.2 forbids here. `./check-auto-memory.sh deny-path` covers that
+    # SDD §7.2 forbids here. `./diagnostics/check-auto-memory.sh deny-path` covers that
     # half — it establishes which path is enforced, this establishes that
     # the repository uses it. Neither is sufficient on its own; the defect
     # survived because only the weaker half of the pair existed.

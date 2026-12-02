@@ -184,7 +184,7 @@ _path_without_age() {
     # docs/designs/0189-profile-realignment-and-layout.md).
     grep -Eq 'source "\$\{?SANDBOX_DIR\}?/config/config\.sh"' "${SANDBOX_DIR}/lib/config.sh"
     local script
-    for script in build.sh start.sh creds.sh check-auto-memory.sh; do
+    for script in build.sh start.sh creds.sh diagnostics/check-auto-memory.sh; do
         grep -Eq 'source "\$\{?SANDBOX_DIR\}?/lib/config\.sh"' "${SANDBOX_DIR}/${script}" \
             || { echo "${script} does not source lib/config.sh" >&2; return 1; }
         ! grep -Eq 'source "\$\{?SANDBOX_DIR\}?/config(/config)?(\.local)?\.sh"' "${SANDBOX_DIR}/${script}" \

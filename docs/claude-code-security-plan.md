@@ -310,7 +310,7 @@ Create a `.claude/settings.json` in each project directory:
 
 Adjust the deny list per project. The key principle: deny by default, grant explicitly.
 
-The path is load-bearing and is not interchangeable with `settings.json` at the project root — a rule declared there is never read. See Change 22; this repository had it in the wrong place from the start, and the layer was inert until 2026-09-04. `./check-auto-memory.sh deny-path` is the check that tells the two apart.
+The path is load-bearing and is not interchangeable with `settings.json` at the project root — a rule declared there is never read. See Change 22; this repository had it in the wrong place from the start, and the layer was inert until 2026-09-04. `./diagnostics/check-auto-memory.sh deny-path` is the check that tells the two apart.
 
 **Threat model note:** Even if someone crafts a prompt injection that tricks Claude into trying to exfiltrate data via `curl`, this layer rejects the tool call before it reaches the network. This is defense in depth — the network layer would also block it, but you want two gates, not one. This primarily mitigates **Information Disclosure (I)** and **Tampering (T)**.
 

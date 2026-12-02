@@ -408,7 +408,7 @@ alone:
 
 | ID | Test | Declaration asserted | Behavioural half |
 |---|---|---|---|
-| G-6 | Deny list is where Claude Code reads it | `.claude/settings.json` exists at project scope, no root-level copy shadows it, and it carries the `Write(/run/*)` rule | `./check-auto-memory.sh deny-path` — establishes which path is actually enforced |
+| G-6 | Deny list is where Claude Code reads it | `.claude/settings.json` exists at project scope, no root-level copy shadows it, and it carries the `Write(/run/*)` rule | `./diagnostics/check-auto-memory.sh deny-path` — establishes which path is actually enforced |
 | B-4 | No `latest` tag reliance | Neither `build.sh` nor `start.sh` references `:latest` | B-1, B-3 — build against explicit tags and would fail if resolution changed |
 
 IDs are deliberately not renumbered. G-6 and B-4 are cited from

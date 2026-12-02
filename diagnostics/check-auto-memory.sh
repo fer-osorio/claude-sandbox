@@ -21,11 +21,11 @@
 #                 enforced at all (issue #64)
 #
 # Usage:
-#   ./check-auto-memory.sh version    [image_tag]    (default: base)
-#   ./check-auto-memory.sh config     [image_tag]    (default: base)
-#   ./check-auto-memory.sh behavior   <container_name>
-#   ./check-auto-memory.sh deny-scope <container_name>
-#   ./check-auto-memory.sh deny-path  <container_name>
+#   ./diagnostics/check-auto-memory.sh version    [image_tag]    (default: base)
+#   ./diagnostics/check-auto-memory.sh config     [image_tag]    (default: base)
+#   ./diagnostics/check-auto-memory.sh behavior   <container_name>
+#   ./diagnostics/check-auto-memory.sh deny-scope <container_name>
+#   ./diagnostics/check-auto-memory.sh deny-path  <container_name>
 #
 # version/config each start a throwaway --rm container from the built
 # image. behavior, deny-scope and deny-path all act on a session you
@@ -49,7 +49,8 @@
 
 set -euo pipefail
 
-SANDBOX_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# The repository root: this script lives one level below it, in diagnostics/.
+SANDBOX_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 
 # Same env-var-wins-over-config.sh precedence as build.sh/start.sh, trimmed
 # to just the two values this script needs.

@@ -887,3 +887,18 @@ _diagram_criterion_drift() {
     fi
     [ -z "$output" ]
 }
+
+# bats test_tags=fast, hostonly
+@test "D-18: nothing under profiles/ disables Chromium's sandbox" {
+    # docs/planning/0208-documentation-tooling/scope.md, Constraints: no
+    # runtime control is loosened to make a tool work. The reference
+    # mermaid-cli image passes --no-sandbox on every run
+    # (docs/planning/0208-documentation-tooling/prior-art.md, Findings), so
+    # copying its configuration is the likely way this would regress.
+    run grep -rn -e 'no-sandbox' "${SANDBOX_DIR}/profiles"
+    if [ "$status" -eq 0 ]; then
+        echo "--- Chromium must run with its sandbox ---" >&2
+        echo "$output" >&2
+    fi
+    [ "$status" -eq 1 ]
+}

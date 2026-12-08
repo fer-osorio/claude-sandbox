@@ -66,10 +66,8 @@ Proceed with a named condition.
 
 ## Decision
 
-<!-- Left blank by the skill. Filled in by a person, with a date.
-     Go / No-go / Deferred, and the reasoning in one or two lines.
+Go
 
-     A recorded no-go with its reasoning is the most reusable output this
-     phase produces — it stops the same idea being re-proposed from
-     scratch in six months. Do not delete this file on a no-go; set its
-     status and leave it. -->
+Proceed as recommended, including the named condition on Mermaid rendering.
+
+2026-12-08

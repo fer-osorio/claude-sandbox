@@ -7,6 +7,8 @@
 #     runtime + web toolchains)
 #   - Python 3
 #   - Claude Code itself
+#   - Documentation checkers: markdownlint-cli2, html-validate, miller, jq,
+#     codespell
 #
 # Web projects use this image directly. No separate claude-web image is needed
 # because Vite and Vitest are project-level devDependencies installed via
@@ -113,6 +115,28 @@ RUN git clone --depth 1 --branch "$BATS_VERSION" \
     && cd / \
     && rm -rf /tmp/bats-core \
     && bats --version
+
+# ─────────────────────────────────────────────────────────────────────────────
+# LAYER 3c — Documentation checkers
+# Checkers for what every session writes: Markdown, HTML, CSV, JSON and
+# spelling. Renderers live in the docs profile, not here.
+# The npm packages are pinned to an exact version; their transitive
+# dependencies resolve at build time, as for Claude Code in LAYER 3.
+# See docs/designs/0208-documentation-tooling.md, Decision 2.
+# ─────────────────────────────────────────────────────────────────────────────
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    codespell \
+    jq \
+    miller \
+    && rm -rf /var/lib/apt/lists/*
+
+ARG MARKDOWNLINT_CLI2_VERSION=0.24.2
+ARG HTML_VALIDATE_VERSION=11.27.0
+RUN npm install -g \
+        "markdownlint-cli2@${MARKDOWNLINT_CLI2_VERSION}" \
+        "html-validate@${HTML_VALIDATE_VERSION}" \
+    && command -v markdownlint-cli2 > /dev/null \
+    && html-validate --version
 
 # ─────────────────────────────────────────────────────────────────────────────
 # LAYER 4 — Non-root user

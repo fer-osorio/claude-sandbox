@@ -32,6 +32,42 @@ teardown() {
     teardown_registered
 }
 
+# Runs a command inside an image on a copy of a fixture directory. The
+# fixtures travel as a tar stream on stdin rather than a bind mount, so no
+# SELinux relabel or userns mapping is involved, and the command may write
+# next to them. ENGINE is called directly: engine_run is a function and does
+# not reach the inner bash.
+_run_on_fixtures() {
+    local image="$1" dir="$2" cmd="$3" inner
+    inner='d=$(mktemp -d) && tar -xf - -C "$d" && cd "$d" && '"$cmd"
+    run bash -c 'tar -C "$1" -cf - . | "$2" run -i --rm --name "$3" "$4" sh -c "$5"' \
+        _ "$dir" "$ENGINE" "$CONTAINER_NAME" "$image" "$inner"
+}
+
+# Fails unless the command exits non-zero for a reason other than a missing
+# or unrunnable binary (126, 127), so a rejection cannot be a tool not found.
+REJECTS='rejects() { if "$@" > /dev/null 2>&1; then rc=0; else rc=$?; fi; if [ "$rc" -eq 0 ] || [ "$rc" -ge 126 ]; then echo "expected a rejection, got exit $rc: $*" >&2; return 1; fi; }'
+
+# bats test_tags=slow
+@test "T-6: base image — documentation checkers accept valid and reject invalid input" {
+    # docs/designs/0208-documentation-tooling.md, Decision 2. Each valid
+    # fixture runs first, which also shows the tool is installed.
+    register_container "$CONTAINER_NAME"
+    _run_on_fixtures claude-base "${SANDBOX_DIR}/tests/fixtures/docs/checkers" "${REJECTS}"'
+        set -e
+        markdownlint-cli2 good.md
+        rejects markdownlint-cli2 bad.md
+        html-validate -c htmlvalidate.json good.html
+        rejects html-validate -c htmlvalidate.json bad.html
+        mlr --icsv --ojson cat good.csv > /dev/null
+        rejects mlr --icsv --ojson cat bad.csv
+        jq . good.json > /dev/null
+        rejects jq . bad.json
+        codespell good.txt
+        rejects codespell bad.txt'
+    [ "$status" -eq 0 ]
+}
+
 # bats test_tags=slow
 @test "T-1: crypto profile — softhsm2-util and p11-kit are functional" {
     if ! engine_inspect claude-crypto > /dev/null 2>&1; then

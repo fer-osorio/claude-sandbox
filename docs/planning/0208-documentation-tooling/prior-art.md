@@ -75,7 +75,8 @@ repository, the same pattern `claude-base` already uses for `gh`.
 
 **The convenience tools are single binaries with a network caveat.**
 - [D2](https://github.com/terrastruct/d2) is a Go release archive. Its
-  install script does not verify signatures.
+  install script checks SHA-256 digests it carries itself, since v0.8.2.
+  (Corrected 2026-12-08: an earlier search excerpt said it did not.)
 - [Vale](https://vale.sh/docs/topics/packages) lints offline, but
   `vale sync` fetches styles over the network.
 - PlantUML needs a JVM.

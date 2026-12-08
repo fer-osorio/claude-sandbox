@@ -97,7 +97,7 @@ Case E review time.
   list it first in every combination, or split the tools by cost.
 - **Node 22 breaks Claude Code or existing npm tooling.** Mitigation: move
   Node in its own PR, behind the existing tests.
-- **The D2 install script is unverified.** Mitigation: fetch the release
+- **D2 comes from outside Debian.** Mitigation: fetch the release
   archive and check it against a pinned SHA-256, as `rust` does for
   rustup-init.
 - **`vale sync` needs network access in the session.** Mitigation: bake

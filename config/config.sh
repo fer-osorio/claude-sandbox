@@ -18,13 +18,14 @@
 
 # Profiles start.sh accepts and build.sh knows how to build. "base" has no
 # entry in PROFILE_BASE below — it builds directly, not on top of anything.
-PROFILES=(base crypto rust)
+PROFILES=(base crypto rust docs)
 
 # Maps a profile to its base-image dependency. A profile absent from this
 # map builds directly (currently only "base" itself).
 declare -A PROFILE_BASE=(
     [crypto]=base
     [rust]=base
+    [docs]=base
 )
 
 # ── Named combinations ───────────────────────────────────────────
@@ -33,6 +34,10 @@ declare -A PROFILE_BASE=(
 # result; start.sh accepts the name wherever it accepts a profile. Order is
 # build order: files and ENV values set by a later member win. Every member
 # must build on base. See docs/designs/0194-profile-composition.md.
+#
+# A combination with docs lists it first: its renderers are the heaviest
+# layers, and only the first member's layers are shared with its own image
+# (docs/designs/0208-documentation-tooling.md, Decision 3).
 #
 # config.local.sh may add a combination; it may not redefine one listed
 # here, which is reverted with a warning, as for the project registry below.

@@ -12,7 +12,8 @@ resolve it here and never infer it from the directory listing
 |---|---|---|---|
 | [`0102-instruction-layer-silent-failures`](0102-instruction-layer-silent-failures/README.md) | | #102, #103, #104 | Fix three silent-failure gaps in the instruction layer? |
 | [`0129-encrypted-credential-store`](0129-encrypted-credential-store/README.md) | | #129 | Replace the shell-sourced `GH_TOKEN` passthrough with a per-project encrypted store? |
-| [`0128-global-layer-line-ceiling`](0128-global-layer-line-ceiling/README.md) | **Current** | #128 | What do published findings justify as D-7's ceiling on the global layer? |
+| [`0128-global-layer-line-ceiling`](0128-global-layer-line-ceiling/README.md) | | #128 | What do published findings justify as D-7's ceiling on the global layer? |
+| [`0208-documentation-tooling`](0208-documentation-tooling/README.md) | **Current** | #208 | Which documentation tools should sessions carry, and in the base image, a `docs` profile, or split between them? |
 
 Opening a bundle adds a row, marks it Current, and unmarks the previous
 one. Nothing else changes a row.

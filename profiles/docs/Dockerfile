@@ -1,8 +1,9 @@
 # ── claude-docs
 # Extends claude-base with documentation renderers: pandoc, LaTeX for full
-# documents, Graphviz, D2, Vale and matplotlib. The checkers every session
-# needs (Markdown, HTML, CSV, JSON, spelling) are in claude-base; this
-# profile adds what turns sources into PDFs, SVGs and PNGs.
+# documents, Graphviz, D2, Vale and matplotlib, and mmd-check, a parse-only
+# Mermaid check. The checkers every session needs (Markdown, HTML, CSV,
+# JSON, spelling) are in claude-base; this profile adds what turns sources
+# into PDFs, SVGs and PNGs.
 # See docs/designs/0208-documentation-tooling.md, Decision 3.
 #
 # TeX Live:
@@ -18,6 +19,14 @@
 #     version and both digests from the new release's assets.
 #   - D2's install script is not used: it is a remote script run at build
 #     time. The digest pinned here stays under this repository's review.
+#   - mmd-check's npm dependencies are installed with `npm ci` from the
+#     committed mmd-check/package-lock.json, which pins every transitive
+#     package by version and integrity hash. Install scripts do not run.
+#
+# Mermaid is checked, not rendered. Rendering needs Chromium, whose sandbox
+# cannot start under the session's flags: the default seccomp profile
+# refuses chroot without CAP_SYS_CHROOT. Chromium is not installed, and
+# its sandbox is never switched off (D-18). See the design, Decision 4.
 #
 # Network at session time: none added. Vale ships no styles, because
 # `vale sync` needs hosts the allowlist does not include. A project that
@@ -89,5 +98,19 @@ RUN arch="$(dpkg --print-architecture)"; \
     && rm -rf "$tmp" \
     && d2 --version \
     && vale --version
+
+# ─────────────────────────────────────────────────────────────────────────────
+# LAYER 3 — mmd-check (mermaid and jsdom, locked)
+# Root-owned under /usr/local/lib, so a session cannot change what it loads.
+# ─────────────────────────────────────────────────────────────────────────────
+COPY mmd-check/ /usr/local/lib/mmd-check/
+RUN cd /usr/local/lib/mmd-check \
+    && npm ci --omit=dev --ignore-scripts --no-audit --no-fund \
+    && npm cache clean --force \
+    && chmod 0755 mmd-check.mjs \
+    && ln -s /usr/local/lib/mmd-check/mmd-check.mjs /usr/local/bin/mmd-check \
+    && printf 'flowchart TD\n  a --> b\n' > /tmp/check.mmd \
+    && mmd-check /tmp/check.mmd \
+    && rm /tmp/check.mmd
 
 USER claude-agent

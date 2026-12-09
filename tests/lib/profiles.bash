@@ -32,6 +32,7 @@ profile_smoke_command() {
     case "$1" in
         crypto) echo 'softhsm2-util --show-slots && p11-kit list-modules' ;;
         rust) echo 'd=$(mktemp -d) && cd "$d" && cargo new -q --vcs none smoke && cd smoke && cargo build -q --offline && ./target/debug/smoke && cargo clippy -q --offline && cargo fmt --check' ;;
+        docs) echo 'd=$(mktemp -d) && cd "$d" && printf "%s\n" "\\documentclass{article}" "\\begin{document}" "Page one." "\\newpage" "Page two." "\\end{document}" > a.tex && latexmk -pdf -quiet a.tex > /dev/null && test -s a.pdf && printf "# Title\n\nText.\n" > a.md && pandoc a.md -o b.pdf && test -s b.pdf && echo "digraph { a -> b }" | dot -Tsvg > g.svg && test -s g.svg && echo "a -> b" > a.d2 && d2 a.d2 a.svg > /dev/null 2>&1 && test -s a.svg && printf "%s\n" "\\LaTeX is fine." > w.tex && chktex -q w.tex | grep -q "Warning 1 " && printf "MinAlertLevel = suggestion\n[*.md]\nBasedOnStyles = Vale\n" > .vale.ini && printf "# Title\n\nThis is is repeated.\n" > v.md && { vale --output=line v.md || true; } | grep -q "Vale.Repetition" && python3 -c "import matplotlib; matplotlib.use(\"Agg\"); import matplotlib.pyplot as p; p.plot([1, 2]); p.savefig(\"c.png\")" && test -s c.png' ;;
         *) return 1 ;;
     esac
 }

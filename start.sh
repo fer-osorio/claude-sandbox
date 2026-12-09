@@ -70,7 +70,7 @@ _ENV_GLOBAL_SKILLS="${GLOBAL_SKILLS-}"
 # is missing.
 ENGINE="podman"
 IMAGE_PREFIX="claude"
-PROFILES=(base crypto rust)
+PROFILES=(base crypto rust docs)
 MAIN_MEMORY="2g"
 MAIN_CPUS="2"
 MAIN_LOG_MAX_SIZE="50m"

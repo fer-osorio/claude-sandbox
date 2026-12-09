@@ -95,6 +95,35 @@ REJECTS='rejects() { if "$@" > /dev/null 2>&1; then rc=0; else rc=$?; fi; if [ "
 }
 
 # bats test_tags=slow
+@test "T-7: docs profile — LaTeX, pandoc, Graphviz, D2, chktex, Vale and matplotlib each produce output" {
+    if ! engine_inspect claude-docs > /dev/null 2>&1; then
+        echo "claude-docs image not found — build it first with: ./build.sh docs" >&2
+        return 1
+    fi
+
+    register_container "$CONTAINER_NAME"
+    run engine_run --rm --name "$CONTAINER_NAME" claude-docs \
+        sh -c "$(profile_smoke_command docs)"
+    [ "$status" -eq 0 ]
+}
+
+# bats test_tags=slow
+@test "T-9: docs profile — TeX keeps restricted shell escape and paranoid file writes" {
+    # docs/designs/0208-documentation-tooling.md, Security impact. A
+    # Debian or texmf.cnf change that widened either would pass T-7.
+    if ! engine_inspect claude-docs > /dev/null 2>&1; then
+        echo "claude-docs image not found — build it first with: ./build.sh docs" >&2
+        return 1
+    fi
+
+    register_container "$CONTAINER_NAME"
+    run engine_run --rm --name "$CONTAINER_NAME" claude-docs \
+        sh -c 'echo "shell_escape=$(kpsewhich -var-value=shell_escape) openout_any=$(kpsewhich -var-value=openout_any)"'
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"shell_escape=p openout_any=p"* ]]
+}
+
+# bats test_tags=slow
 @test "T-4: every committed combination passes each member's smoke test" {
     # A later member can break an earlier one: its files and ENV values win
     # (docs/designs/0194-profile-composition.md, Consequences). B-5 shows the

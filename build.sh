@@ -42,10 +42,11 @@ _ENV_IMAGE_PREFIX="${IMAGE_PREFIX:-}"
 # is missing.
 ENGINE="podman"
 IMAGE_PREFIX="claude"
-PROFILES=(base crypto rust)
+PROFILES=(base crypto rust docs)
 declare -A PROFILE_BASE=(
     [crypto]=base
     [rust]=base
+    [docs]=base
 )
 
 # --- Layers 2 and 3.

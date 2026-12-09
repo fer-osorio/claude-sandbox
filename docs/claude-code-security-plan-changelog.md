@@ -1332,3 +1332,52 @@ commit before the fix.
   traffic.
 - **Sessions on `claude-net` can still reach each other**, as before
   (`docs/designs/0012-squid-proxy-integration.md` §6.2-S).
+
+---
+
+### Change 31 — Node 22, Documentation Checkers and the docs Profile Added
+**Affects:** §2 (image hierarchy, 2.1, 2.2, 2.3b), `profiles/base/Dockerfile`,
+`profiles/docs/`, `config/config.sh`, `build.sh`, `start.sh`, `tests/`,
+`.github/workflows/`.
+Date: 2026-12-09. Issue #208.
+
+**What changed:**
+`claude-base` replaces Debian's Node 18 with Node 22.23.5 from the official
+tarball, pinned by SHA-256, and gains `markdownlint-cli2`, `html-validate`,
+`miller`, `jq` and `codespell`. A `docs` profile adds pandoc, TeX Live,
+Graphviz, D2, Vale, matplotlib and `mmd-check`, a Mermaid syntax check. The
+design is `docs/designs/0208-documentation-tooling.md`.
+
+**Why:** Sessions write documentation more than any other artifact, and
+usually render it in the same session. Node 18 is past end of life, and the
+newer checkers need Node 22.
+
+**Mermaid is not rendered.** Rendering needs Chromium. Under the session's
+flags its zygote cannot `chroot`: Podman's default seccomp profile allows
+`chroot` only with `CAP_SYS_CHROOT`, which `--cap-drop=ALL` removes.
+Chromium is therefore not installed, and D-18 fails the suite if anything
+under `profiles/` turns its sandbox off. Rendering is tracked in #216.
+
+**STRIDE mapping (delta only):**
+
+| Threat (STRIDE) | Change |
+|---|---|
+| **Tampering (T)** | Improved for Node: an unpinned apt package becomes a tarball pinned by hash. Widened for npm in base: two more global packages are pinned by version only, so their transitive dependencies resolve at build time, the exposure `claude` already has. `mmd-check`'s 144 packages are pinned by version and integrity hash in a committed lockfile, and their install scripts do not run. D2 and Vale trust GitHub's TLS and the release asset digests, as `rust` trusts `static.rust-lang.org`. |
+| **Elevation of Privilege (E)** | Widened in `docs` only: TeX and the mermaid parser read agent-written input. TeX keeps restricted shell escape and paranoid file writes (T-9). Base gains linters that run no other programs. `mmd-check` and its dependencies are root-owned. Node 22 replaces an end-of-life runtime. |
+| **Denial of Service (D)** | TeX and the renderers can exhaust the session's memory and CPU limits, which are unchanged and contain the damage to the session. |
+
+Spoofing, Repudiation and Information Disclosure are unaffected. No mount,
+capability, runtime-flag or allowlist change.
+
+**Enforced by:** T-6 (each base checker accepts a valid fixture and rejects
+an invalid one), T-7 (the `docs` renderers produce output), T-8
+(`mmd-check` under the session's flags, and Chromium absent), T-9 (TeX's
+shell escape and file-write settings) and D-18. D-18 was seen failing on a
+planted match; T-8 was seen failing three ways against a stub engine (a
+checker that accepts everything, no checker, Chromium present).
+
+**Residual, not yet closed:**
+- **Transitive npm dependencies in base are unpinned**, as they already were
+  for `claude`.
+- **Debian packages remain unpinned**, as in every profile.
+- **Mermaid rendering** waits on its own Case E decision (#216).

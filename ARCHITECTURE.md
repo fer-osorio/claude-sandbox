@@ -20,14 +20,26 @@ that's your active engine. See `BUILDING.md` for Podman-specific setup and
 
 ```
 debian:bookworm-slim
-    └── claude-base          git, gh, node, npm, python3, Claude Code
+    └── claude-base          git, gh, Node 22, npm, python3, Claude Code,
+            │                markdownlint-cli2, html-validate, miller, jq,
+            │                codespell
             └── claude-crypto    + openssl, p11-kit, softhsm2, gnutls
             └── claude-rust      + rustc, cargo, clippy, rustfmt, gcc
+            └── claude-docs      + pandoc, TeX Live, latexmk, chktex,
+                                   graphviz, d2, vale, matplotlib, mmd-check
 ```
 
 Web projects (Vite, Vitest, TypeScript) use **claude-base** directly. Vite
 and Vitest are project-level devDependencies installed via `npm install`
 inside /workspace — they don't need a dedicated image.
+
+Documentation checkers are in **claude-base**, because every session writes
+Markdown. The renderers that turn sources into PDFs, SVGs and PNGs are in
+**claude-docs**. Mermaid is syntax-checked (`mmd-check`), not rendered:
+Chromium's sandbox cannot start under the session's flags, and Chromium never
+runs without it (#216). In a combination, `docs` goes first, so its layers are
+shared with `claude-docs`. Full design:
+[`docs/designs/0208-documentation-tooling.md`](docs/designs/0208-documentation-tooling.md).
 
 ### Combinations
 
@@ -70,6 +82,9 @@ overlays can be merged. One combination is committed: `crypto-rust`, `rust` buil
 │   │   └── Dockerfile
 │   ├── crypto/
 │   │   └── Dockerfile
+│   ├── docs/
+│   │   ├── Dockerfile
+│   │   └── mmd-check/          — Mermaid parse check and its npm lockfile
 │   └── rust/
 │       └── Dockerfile
 └── tests/            — bats-core integration test harness (see BUILDING.md)
@@ -142,6 +157,7 @@ for a security-sensitive sandbox.
    - All projects → `profiles/base/Dockerfile`
    - Cryptography projects only → `profiles/crypto/Dockerfile`
    - Rust projects only → `profiles/rust/Dockerfile`
+   - Rendering documents (PDF, diagrams, charts) → `profiles/docs/Dockerfile`
 2. Add the package to the appropriate `apt-get install` block.
 3. Rebuild:
    ```bash
@@ -232,6 +248,7 @@ Start a session (pick the right image for your project type):
   ./start.sh ~/projects/myproject crypto      — HSM / cryptography work
   ./start.sh ~/projects/myproject rust        — Rust
   ./start.sh ~/projects/myproject crypto-rust — both, in one image
+  ./start.sh ~/projects/myproject docs        — rendering documents
   ./start.sh ~/projects/myproject base        — Python, web, TypeScript
 
 Start a session for a registered project:
@@ -240,7 +257,7 @@ Start a session for a registered project:
 
 Add a tool permanently:
   Edit the appropriate Dockerfile, add to the relevant layer
-  ./build.sh [base|crypto|rust|crypto-rust]
+  ./build.sh [base|crypto|rust|docs|crypto-rust]
 
 Add a new profile:
   Create profiles/<profile>/Dockerfile, register it in config/config.sh

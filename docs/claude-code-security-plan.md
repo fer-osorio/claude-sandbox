@@ -160,9 +160,13 @@ The sandbox is structured as a hierarchy of Docker images. A shared base image c
 
 ```
 debian:bookworm-slim
-    └── claude-base          git, gh, node, npm, python3, Claude Code
+    └── claude-base          git, gh, Node 22, npm, python3, Claude Code,
+            │                markdownlint-cli2, html-validate, miller, jq,
+            │                codespell
             └── claude-crypto    + openssl, p11-kit, softhsm2, gnutls
             └── claude-rust      + rustc, cargo, clippy, rustfmt, gcc
+            └── claude-docs      + pandoc, TeX Live, latexmk, chktex,
+                                   graphviz, d2, vale, matplotlib, mmd-check
 ```
 
 Web projects (Vite, Vitest, TypeScript) use `claude-base` directly. Those tools are project-level `devDependencies` installed via `npm install` inside `/workspace` — they require nothing additional at the image level.
@@ -183,13 +187,16 @@ Place all files under `~/.claude-sandbox/`:
     │   └── Dockerfile
     ├── crypto/
     │   └── Dockerfile
+    ├── docs/
+    │   ├── Dockerfile
+    │   └── mmd-check/
     └── rust/
         └── Dockerfile
 ```
 
 #### 2.2 — The base Dockerfile
 
-`profiles/base/Dockerfile` is the root of the hierarchy. All other images inherit from it via `FROM claude-base`. It contains only what every project type needs: version control, Node.js, Python, and Claude Code itself.
+`profiles/base/Dockerfile` is the root of the hierarchy. All other images inherit from it via `FROM claude-base`. It contains only what every project type needs: version control, Node.js, Python, Claude Code itself, and the documentation checkers (see Change 31). Node.js 22 comes from the official tarball, pinned by version and SHA-256, not from Debian.
 
 Key decisions carried forward from earlier implementation work:
 
@@ -218,6 +225,10 @@ Two failure modes are explicitly addressed in the crypto image:
 `profiles/rust/Dockerfile` extends `claude-base` with a Rust toolchain installed by `rustup`, because Debian bookworm's `rustc` 1.63 cannot build much of current crates.io. `rustup-init` is pinned by version and SHA-256; the toolchain is pinned by version, and `rustup` checks each component against its release manifest's hashes over TLS. The toolchain is root-owned, so a session cannot install another one and never needs `static.rust-lang.org`. Crate fetches go through Squid to `index.crates.io` and `static.crates.io`. See Change 29.
 
 `crypto-rust` combines the two: `rust` built on `crypto` (`docs/adr/014-the-profile-contract.md`).
+
+#### 2.3b — The docs Dockerfile
+
+`profiles/docs/Dockerfile` extends `claude-base` with document renderers: pandoc, named TeX Live packages with `latexmk` and `chktex`, Graphviz and matplotlib from Debian, and D2 and Vale from their GitHub releases, each pinned by version and SHA-256. TeX keeps its default restricted shell escape. `mmd-check` checks Mermaid syntax with mermaid and jsdom, installed with `npm ci --ignore-scripts` from a committed lockfile. Chromium is not installed: its sandbox cannot start under `--cap-drop=ALL` with the default seccomp profile, and running it unsandboxed is forbidden (D-18). See Change 31.
 
 #### 2.4 — The systems Dockerfile (retired)
 
@@ -496,3 +507,4 @@ three files under `tests/`.
 | 28 | CMake Staleness Check Removed From the Entrypoint |
 | 29 | Rust Profile and the `crypto-rust` Combination Added |
 | 30 | Sessions Reach the Internet Only Through the Proxy |
+| 31 | Node 22, Documentation Checkers and the docs Profile Added |

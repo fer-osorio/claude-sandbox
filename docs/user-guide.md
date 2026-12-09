@@ -11,6 +11,13 @@ Practical, day-to-day usage of claude-sandbox. For build/test commands see
 | `base` | Web, Python, TypeScript | — |
 | `crypto` | HSM / cryptography | OpenSSL, p11-kit, SoftHSM2, GnuTLS |
 | `rust` | Rust | rustc, cargo, clippy, rustfmt (pinned), gcc |
+| `docs` | Rendering documents | pandoc, LaTeX (latexmk, chktex), Graphviz, D2, Vale, matplotlib, `mmd-check` |
+
+Every profile has the documentation checkers: `markdownlint-cli2`,
+`html-validate`, `mlr` (CSV), `jq` and `codespell`. `docs` adds what renders
+documents, and `mmd-check FILE...`, which checks Mermaid syntax; Mermaid is
+not rendered (#216). Vale ships with no styles: a project that uses it
+commits its own `StylesPath`.
 
 Full hierarchy and rationale: [`ARCHITECTURE.md`](../ARCHITECTURE.md#image-hierarchy).
 
@@ -18,7 +25,8 @@ A project that needs two of them uses a **combination**: a name in
 `config/config.sh`'s `COMBOS` for an ordered list of profiles, built into one
 image with `./build.sh <name>` and started like a profile,
 `./start.sh <project> <name>`. `config.local.sh` may add one, but not
-redefine a committed one. `crypto-rust` is committed. See
+redefine a committed one. `crypto-rust` is committed. A combination with
+`docs` lists it first, so it reuses the `claude-docs` layers. See
 [`ARCHITECTURE.md`](../ARCHITECTURE.md#combinations).
 
 ## Starting a session

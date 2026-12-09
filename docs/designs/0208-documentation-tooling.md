@@ -1,7 +1,7 @@
 # Documentation tooling
 
 ## Status
-Draft
+Accepted
 
 ## Context
 

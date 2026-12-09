@@ -15,8 +15,9 @@ Practical, day-to-day usage of claude-sandbox. For build/test commands see
 
 Every profile has the documentation checkers: `markdownlint-cli2`,
 `html-validate`, `mlr` (CSV), `jq` and `codespell`. `docs` adds what renders
-documents, and `mmd-check FILE...`, which checks Mermaid syntax; Mermaid is
-not rendered (#216). Vale ships with no styles: a project that uses it
+documents, and `mmd-check FILE...`, which checks Mermaid syntax. Mermaid is
+rendered on the host, outside the session
+([`designs/0216-mermaid-rendering.md`](designs/0216-mermaid-rendering.md)). Vale ships with no styles: a project that uses it
 commits its own `StylesPath`.
 
 Full hierarchy and rationale: [`ARCHITECTURE.md`](../ARCHITECTURE.md#image-hierarchy).

@@ -4,7 +4,7 @@ Container-based sandboxing (Podman by default, Docker with
 `ENGINE=docker`) for running Claude Code sessions with strict, verifiable
 security controls: non-root execution, dropped capabilities, network-egress
 allowlisting via a Squid proxy, and per-project image profiles (crypto, rust,
-or plain web/Python), and combinations of them.
+docs, or plain web/Python), and combinations of them.
 
 Each session runs in an ephemeral container — nothing persists between
 sessions except your project directory and the global instruction layer,
@@ -20,7 +20,7 @@ podman network create claude-egress                 # once
 ./start.sh ~/projects/myproject crypto              # start a session
 ```
 
-`crypto` can be `base`, `crypto`, `rust` or the `crypto-rust` combination,
+`crypto` can be `base`, `crypto`, `rust`, `docs` or the `crypto-rust` combination,
 depending on your project — see the [user guide](docs/user-guide.md) for how to choose.
 
 ## Documentation

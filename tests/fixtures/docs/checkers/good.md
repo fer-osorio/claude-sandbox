@@ -1,0 +1,3 @@
+# Fixture
+
+A valid paragraph.

@@ -37,11 +37,14 @@ teardown() {
 # SELinux relabel or userns mapping is involved, and the command may write
 # next to them. ENGINE is called directly: engine_run is a function and does
 # not reach the inner bash.
+# Any arguments after the third are passed to the engine's run.
 _run_on_fixtures() {
     local image="$1" dir="$2" cmd="$3" inner
+    shift 3
     inner='d=$(mktemp -d) && tar -xf - -C "$d" && cd "$d" && '"$cmd"
-    run bash -c 'tar -C "$1" -cf - . | "$2" run -i --rm --name "$3" "$4" sh -c "$5"' \
-        _ "$dir" "$ENGINE" "$CONTAINER_NAME" "$image" "$inner"
+    run bash -c 'dir=$1 engine=$2 name=$3 image=$4 inner=$5; shift 5
+        tar -C "$dir" -cf - . | "$engine" run -i --rm --name "$name" "$@" "$image" sh -c "$inner"' \
+        _ "$dir" "$ENGINE" "$CONTAINER_NAME" "$image" "$inner" "$@"
 }
 
 # Fails unless the command exits non-zero for a reason other than a missing
@@ -104,6 +107,33 @@ REJECTS='rejects() { if "$@" > /dev/null 2>&1; then rc=0; else rc=$?; fi; if [ "
     register_container "$CONTAINER_NAME"
     run engine_run --rm --name "$CONTAINER_NAME" claude-docs \
         sh -c "$(profile_smoke_command docs)"
+    [ "$status" -eq 0 ]
+}
+
+# bats test_tags=slow
+@test "T-8: docs profile — mmd-check accepts valid and rejects invalid Mermaid under the session's flags" {
+    # docs/designs/0208-documentation-tooling.md, Decision 4: the sandbox
+    # spike failed, so Mermaid is parse-checked, not rendered. The flags are
+    # start.sh's, so a check that needed a capability would fail here.
+    if ! engine_inspect claude-docs > /dev/null 2>&1; then
+        echo "claude-docs image not found — build it first with: ./build.sh docs" >&2
+        return 1
+    fi
+
+    local userns_args=()
+    if [ "$ENGINE" = "podman" ]; then
+        userns_args=(--userns=keep-id:uid=1000,gid=1000)
+    fi
+
+    register_container "$CONTAINER_NAME"
+    _run_on_fixtures claude-docs "${SANDBOX_DIR}/tests/fixtures/docs/mermaid" "${REJECTS}"'
+        set -e
+        mmd-check good-flowchart.mmd good-sequence.mmd
+        rejects mmd-check bad-syntax.mmd
+        rejects mmd-check bad-type.mmd
+        rejects mmd-check good-flowchart.mmd bad-syntax.mmd
+        if command -v chromium > /dev/null; then echo "chromium is installed" >&2; exit 1; fi' \
+        --cap-drop=ALL --security-opt=no-new-privileges "${userns_args[@]}"
     [ "$status" -eq 0 ]
 }
 

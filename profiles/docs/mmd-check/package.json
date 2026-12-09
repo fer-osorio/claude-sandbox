@@ -1,0 +1,13 @@
+{
+  "name": "mmd-check",
+  "private": true,
+  "type": "module",
+  "description": "Parse-check Mermaid sources without rendering them.",
+  "bin": {
+    "mmd-check": "mmd-check.mjs"
+  },
+  "dependencies": {
+    "jsdom": "31.0.1",
+    "mermaid": "12.4.1"
+  }
+}

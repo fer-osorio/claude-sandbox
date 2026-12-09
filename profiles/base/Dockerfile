@@ -3,7 +3,8 @@
 #
 # Contains only what every project type needs regardless of domain:
 #   - Shell utilities and version control (git, gh)
-#   - Node.js and npm (Claude Code runtime + web toolchains)
+#   - Node.js 22 and npm, from the pinned upstream tarball (Claude Code
+#     runtime + web toolchains)
 #   - Python 3
 #   - Claude Code itself
 #
@@ -25,6 +26,7 @@ ARG HOST_UID=1000
 # ─────────────────────────────────────────────────────────────────────────────
 # LAYER 1 — APT PACKAGES
 # python3-venv is included so per-project virtualenvs work out of the box.
+# xz-utils unpacks the Node.js tarball in LAYER 2b.
 # ─────────────────────────────────────────────────────────────────────────────
 RUN apt-get update && apt-get install -y --no-install-recommends \
     curl \
@@ -32,8 +34,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     ca-certificates \
     gnupg \
     unzip \
-    nodejs \
-    npm \
+    xz-utils \
     python3 \
     python3-pip \
     python3-venv \
@@ -53,6 +54,33 @@ RUN mkdir -p /etc/apt/keyrings \
     && apt-get update \
     && apt-get install -y --no-install-recommends gh \
     && rm -rf /var/lib/apt/lists/*
+
+# ─────────────────────────────────────────────────────────────────────────────
+# LAYER 2b — Node.js
+# Bookworm ships Node 18, which is past end of life and older than the
+# documentation tools need (>= 22.13). The official tarball is fetched by
+# exact version and checked against a pinned SHA-256 from that release's
+# SHASUMS256.txt; a mismatch fails the build. node, npm and npx land in
+# /usr/local/bin, root-owned. To update, take the version and both hashes
+# from https://nodejs.org/dist/v<version>/SHASUMS256.txt.
+# See docs/designs/0208-documentation-tooling.md, Decision 1.
+# ─────────────────────────────────────────────────────────────────────────────
+ARG NODE_VERSION=22.23.5
+RUN arch="$(dpkg --print-architecture)"; \
+    case "$arch" in \
+        amd64) nodeArch=x64; \
+               nodeSha256=cdeb8670a0c81f51b4dc4ac61919f9b1ad917b304bf8221eb939570663d240f8 ;; \
+        arm64) nodeArch=arm64; \
+               nodeSha256=2babb9eb5264860d540849f4b064a6fbdebcdc323657d9d382ce23d313fd5e09 ;; \
+        *) echo "unsupported architecture: $arch" >&2; exit 1 ;; \
+    esac \
+    && curl -fsSL --proto '=https' --tlsv1.2 -o /tmp/node.tar.xz \
+       "https://nodejs.org/dist/v${NODE_VERSION}/node-v${NODE_VERSION}-linux-${nodeArch}.tar.xz" \
+    && echo "${nodeSha256}  /tmp/node.tar.xz" | sha256sum -c - \
+    && tar -xJf /tmp/node.tar.xz -C /usr/local --strip-components=1 --no-same-owner \
+    && rm /tmp/node.tar.xz \
+    && node --version \
+    && npm --version
 
 # ─────────────────────────────────────────────────────────────────────────────
 # LAYER 3 — Claude Code

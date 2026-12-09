@@ -35,9 +35,10 @@ inside /workspace — they don't need a dedicated image.
 
 Documentation checkers are in **claude-base**, because every session writes
 Markdown. The renderers that turn sources into PDFs, SVGs and PNGs are in
-**claude-docs**. Mermaid is syntax-checked (`mmd-check`), not rendered:
-Chromium's sandbox cannot start under the session's flags, and Chromium never
-runs without it (#216). In a combination, `docs` goes first, so its layers are
+**claude-docs**. Mermaid is syntax-checked (`mmd-check`) and rendered on the
+host: Chromium's sandbox cannot start under the session's flags, and Chromium
+never runs without it
+([`docs/designs/0216-mermaid-rendering.md`](docs/designs/0216-mermaid-rendering.md)). In a combination, `docs` goes first, so its layers are
 shared with `claude-docs`. Full design:
 [`docs/designs/0208-documentation-tooling.md`](docs/designs/0208-documentation-tooling.md).
 

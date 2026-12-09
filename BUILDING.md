@@ -303,24 +303,32 @@ bats tests/
 # Against the Docker fallback
 ENGINE=docker bats tests/
 
-# Everything that needs no container engine at all — what CI runs
+# Everything that needs no container engine at all — CI's `ci.yml` job
 bats --filter-tags hostonly tests/
+
+# Everything that needs an engine or an image — CI's `container.yml` job
+bats --filter-tags 'container,!hostfidelity' tests/
 ```
 
 ### Tag axes
 
-`fast`/`slow` and `hostonly` are two independent axes, and it is worth not
-confusing them:
+Tags sit on three independent axes, and it is worth not confusing them:
 
-| Tag | Means | Example |
-|---|---|---|
-| `fast` | Completes in seconds | `test_global_layer.bats` G-1 — but it still needs a built `claude-base` image |
-| `slow` | Builds images or starts containers | `test_squid_isolation.bats` S-1 |
-| `hostonly` | Needs **no** engine daemon and **no** image | `test_config.bats` C-1, `test_docs_integrity.bats` D-1, `test_control_declarations.bats` G-6 |
+| Tag | Axis | Means | Example |
+|---|---|---|---|
+| `fast` | Speed | Completes in seconds | `test_global_layer.bats` G-1 — but it still needs a built `claude-base` image |
+| `slow` | Speed | Takes minutes rather than seconds | `test_squid_isolation.bats` S-1 |
+| `hostonly` | Environment needed | Needs **no** engine daemon and **no** image | `test_config.bats` C-1, `test_docs_integrity.bats` D-1, `test_control_declarations.bats` G-6 |
+| `container` | Environment needed | Needs an engine, a built image, or both | `test_runtime_posture.bats` R-1 |
+| `hostfidelity` | Environment fidelity | Needs a host whose cgroup or mandatory-access-control layout a hosted runner does not provide; verified by the operator, not CI | `test_runtime_posture.bats` R-6 only |
+
+`hostonly` and `container` partition the suite: every test carries exactly
+one, as a file tag.
 
 `fast` does not imply `hostonly`. Several `fast` tests still require a
-running Podman and a pre-built image, which is why CI filters on `hostonly`
-rather than on `fast` — see `.github/workflows/ci.yml`.
+running Podman and a pre-built image, which is why both CI jobs filter on
+the environment axis rather than on speed — see `.github/workflows/ci.yml`
+and `.github/workflows/container.yml`.
 
 Which axis a test lands on is a property of the *file*, not of the test:
 `setup()` runs for every selected test in a file, so one engine-gated

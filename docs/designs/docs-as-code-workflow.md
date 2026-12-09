@@ -272,10 +272,8 @@ optionally `docs/plans/<NNNN>-<slug>-v<N>.md`.
 
 ### Case E — Container security control change
 
-**Applies to:** Any modification to the files that directly govern what a
-container process can do, read, or write: `profiles/base/Dockerfile`,
-`profiles/base/entrypoint.sh`, `squid/squid.conf`, or the `permissions`
-block in `settings.json`.
+**Applies to:** Any change that matches the trigger under **Container
+security control** in §6 (ADR 015).
 
 Security-affecting changes carry an additional obligation: the impact on
 the STRIDE threat model must be documented before the implementation is
@@ -306,9 +304,8 @@ plan section; ADR if the decision is architectural.
 Ask the following questions in order. Stop at the first match.
 
 ```
-0. Does this change touch container security controls
-   (profiles/base/Dockerfile, profiles/base/entrypoint.sh,
-   squid/squid.conf, or the permissions block in settings.json)?
+0. Does this change match the Case E trigger under "Container
+   security control" in §6?
    YES → Case E (and apply Case B/C/D on top as scope warrants).
 
 1. Does this change cross module boundaries, introduce a new abstraction,
@@ -343,7 +340,7 @@ write a document.
 | Multi-module refactor | C | Issue + design doc + optional ADR |
 | Large feature | C | Issue + design doc + optional ADR |
 | Architectural decision | D | Issue + ADR + optional plan |
-| Container security control change | E | Issue + STRIDE analysis (design doc or security plan amendment) |
+| Container security control change (§6 trigger) | E | Issue + STRIDE analysis (design doc or security plan amendment) |
 
 ---
 
@@ -354,9 +351,28 @@ architectural decision, its context, and its consequences. Never deleted;
 superseded by a new ADR when reversed.
 
 **Container security control:** Any file that directly governs what a
-container process can do, read, or write: `profiles/base/Dockerfile`,
-`profiles/base/entrypoint.sh`, `squid/squid.conf`, or the `permissions`
-block in `settings.json`.
+container process can do, read, or write. A change triggers Case E when it
+matches one of the following (ADR 015):
+
+- any change to `profiles/base/Dockerfile`, `profiles/base/entrypoint.sh`,
+  `squid/squid.conf`, or the `permissions` block in `settings.json`;
+- in `start.sh`, a change to the arguments of an engine `run` command for
+  the session or the proxy, to the tracked defaults those arguments are
+  built from (in `start.sh` or `config/config.sh`), or to the checks it
+  makes on the networks before starting anything. Argument parsing,
+  `--list` and messages do not trigger it;
+- in any other Dockerfile (`profiles/<name>/Dockerfile`,
+  `squid/Dockerfile`), a change that adds, removes or alters a setuid or
+  setgid file or a file capability; a user, a group, sudo or PAM
+  configuration; the final `USER`, or write permission on a path outside
+  the directories the Dockerfile itself installs into; a service started
+  at container start; or a program that sets up its own sandbox, or needs
+  a capability, seccomp or namespace setting the session does not already
+  grant. Adding an ordinary command-line tool or bumping a pinned version
+  does not trigger it.
+
+A file that meets the definition but matches no trigger is a gap in the
+trigger, to be raised as an issue, not a file outside Case E.
 
 **Design document:** A document describing the current and target structure
 of a component, the motivation for changing it, and the migration path.

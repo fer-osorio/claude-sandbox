@@ -75,6 +75,37 @@ If you have read Phase 4 of the security plan and are looking for the
 `ANTHROPIC_API_KEY` flow: it is described there as an option this project
 deliberately does not use. See Change 23.
 
+## Opening a second terminal
+
+A second shell in a running session comes from `exec`, run on the host as
+the same user that ran `start.sh` (rootless Podman keeps one container store
+per user, so `sudo` or another user does not see the container). Under
+`ENGINE=docker`, substitute `docker` for `podman`.
+
+```bash
+podman ps --format '{{.Names}}'          # find the session container
+podman exec -it <container-name> bash    # open a shell in it
+```
+
+The session container is named `claude-<project directory basename>-<unix
+time>`. The list also shows the session's proxy, `claude-proxy-<pid>`; that
+one is not the target.
+
+The shell runs as `claude-agent` in `/workspace`, with the environment the
+session was started with (including `HTTPS_PROXY`), on the same network,
+with the same dropped capabilities and `no-new-privileges`. `exec` does not
+run the entrypoint, so its session-start checks are not repeated. Omit
+`-u root`: a root shell is Strategy B (see [Adding a tool](#adding-a-tool)),
+not an ordinary terminal.
+
+`exit`, Ctrl-D or closing the host terminal ends only that shell; the Claude
+session keeps running. The session ends if the container is stopped or
+removed (`podman stop`, `kill`, `rm -f`) or its main process is killed from
+inside (`kill 1`, `pkill claude`); stopping the proxy container cuts off all
+egress. The container runs with `--rm`, so ending the Claude session closes
+every second terminal with it, and only what was written under `/workspace`
+survives.
+
 ## Storing credentials
 
 `creds.sh` keeps per-project secrets in an `age`-encrypted store, which

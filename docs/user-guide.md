@@ -92,7 +92,9 @@ time>`. The list also shows the session's proxy, `claude-proxy-<pid>`; that
 one is not the target.
 
 The shell runs as `claude-agent` in `/workspace`, with the environment the
-session was started with (including `HTTPS_PROXY`), on the same network,
+session was started with (including `HTTPS_PROXY`, `GH_TOKEN` if set, and
+every value injected from the credential store; see
+[Storing credentials](#storing-credentials)), on the same network,
 with the same dropped capabilities and `no-new-privileges`. `exec` does not
 run the entrypoint, so its session-start checks are not repeated. Omit
 `-u root`: a root shell is Strategy B (see [Adding a tool](#adding-a-tool)),

@@ -508,3 +508,4 @@ three files under `tests/`.
 | 29 | Rust Profile and the `crypto-rust` Combination Added |
 | 30 | Sessions Reach the Internet Only Through the Proxy |
 | 31 | Node 22, Documentation Checkers and the docs Profile Added |
+| 32 | Six Research and Reference Hosts Added to the Squid Allowlist |

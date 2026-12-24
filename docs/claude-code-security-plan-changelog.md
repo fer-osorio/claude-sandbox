@@ -1381,3 +1381,36 @@ checker that accepts everything, no checker, Chromium present).
   for `claude`.
 - **Debian packages remain unpinned**, as in every profile.
 - **Mermaid rendering** waits on its own Case E decision (#216).
+
+---
+
+### Change 32 — Six Research and Reference Hosts Added to the Squid Allowlist
+**Affects:** §2.9, `squid/squid.conf`, `tests/test_squid_isolation.bats`,
+`.github/workflows/container.yml`.
+Date: 2026-12-24. Issue #175.
+
+**What changed:**
+Six `dstdomain` entries. Reference tier: `www.anthropic.com`,
+`agentskills.io`. Planning-research tier: `learn.microsoft.com`,
+`docs.github.com`, `pmc.ncbi.nlm.nih.gov`, `aclanthology.org`. No mechanism
+is new. The reasons, and why other refused hosts are left out, are in
+`docs/designs/0175-local-squid-allowlist.md`, Decision 6.
+
+**STRIDE mapping (delta only):**
+
+| Threat (STRIDE) | Change |
+|---|---|
+| **Information Disclosure (I)** | Six more blind-tunnel channels for every session, in the class accepted in Change 24. |
+| **Tampering (T)** | More external text reaches sessions, and with it more room for injected instructions. `learn.microsoft.com` includes a user-generated Q&A section, which the hostname cannot separate from the documentation. |
+
+No other category changes. No mount, capability, network or runtime-flag
+change.
+
+**Enforced by:** S-13 to S-18, one per host, each asserting
+`TCP_TUNNEL/200` in the access log.
+
+**Residual, not yet closed:**
+- **Allowed is not the same as readable.** `pmc.ncbi.nlm.nih.gov` returned a
+  browser check on one of the two hosts tested and the article on the other.
+  S-17 passes in both cases.
+- **Exclusions are still policy, not mechanism**, as in Change 24.

@@ -45,6 +45,11 @@
 # S-10 covers doc.rust-lang.org, and S-11 the crates.io hosts by letting
 # cargo fetch a crate, both from issue #199.
 #
+# S-13 to S-18 cover the six hosts from issue #175
+# (docs/designs/0175-local-squid-allowlist.md, Decision 6). Like S-7 to S-9
+# they assert that the policy allows the host, not that the site returns the
+# page asked for: pmc.ncbi.nlm.nih.gov may answer with a browser check.
+#
 # S-12 covers the route around the proxy (#200,
 # docs/designs/0200-egress-only-through-the-proxy.md): from a session image
 # on claude-net, no direct connection and no external DNS answer. Its
@@ -311,7 +316,9 @@ _s_retries=0
 # assertions read them in; S-3 reads all of them.
 _S_HOSTS=(api.anthropic.com example.com docs.anthropic.com code.claude.com
           mintcdn.com arxiv.org datatracker.ietf.org www.rfc-editor.org
-          doc.rust-lang.org)
+          doc.rust-lang.org www.anthropic.com agentskills.io
+          learn.microsoft.com docs.github.com pmc.ncbi.nlm.nih.gov
+          aclanthology.org)
 
 # Fails the calling test if setup could not get an answer for any host it
 # names, printing setup's diagnosis as that test's own output. Without it the
@@ -424,9 +431,8 @@ proxy_request() {
     run proxy_logs
     [ "$status" -eq 0 ]
     line_count=$(echo "$output" | grep -cE '^[0-9]+\.[0-9]+[[:space:]]+[0-9]+[[:space:]]+[0-9.]+[[:space:]]+\S+/[0-9]+')
-    # One line per request issued in setup_file: 5 from issue #32's era, the
-    # 3 planning-research hosts from issue #91 and doc.rust-lang.org (#199). The bound is set at the
-    # number of requests, not below it — a floor below the real count stops
+    # One line per request issued in setup_file. The bound is the number of
+    # hosts requested, not below it — a floor below the real count stops
     # detecting a request that silently produced no log line at all, which is
     # the failure this test exists to catch.
     #
@@ -434,7 +440,7 @@ proxy_request() {
     # leaves the failed attempt's NONE_NONE/500 line in the log as well. Those
     # extra lines are a record of what was attempted; what must never happen
     # is fewer than one line per host.
-    [ "$line_count" -ge 9 ]
+    [ "$line_count" -ge "${#_S_HOSTS[@]}" ]
 }
 
 # bats test_tags=slow
@@ -484,6 +490,48 @@ proxy_request() {
     _s_require_answered doc.rust-lang.org
     run proxy_logs
     [[ "$output" =~ TCP_TUNNEL/200[[:space:]]+[0-9]+[[:space:]]+CONNECT[[:space:]]+doc\.rust-lang\.org:443 ]]
+}
+
+# bats test_tags=slow
+@test "S-13: request to www.anthropic.com (issue #175 Reference tier) succeeds" {
+    _s_require_answered www.anthropic.com
+    run proxy_logs
+    [[ "$output" =~ TCP_TUNNEL/200[[:space:]]+[0-9]+[[:space:]]+CONNECT[[:space:]]+www\.anthropic\.com:443 ]]
+}
+
+# bats test_tags=slow
+@test "S-14: request to agentskills.io (issue #175 Reference tier) succeeds" {
+    _s_require_answered agentskills.io
+    run proxy_logs
+    [[ "$output" =~ TCP_TUNNEL/200[[:space:]]+[0-9]+[[:space:]]+CONNECT[[:space:]]+agentskills\.io:443 ]]
+}
+
+# bats test_tags=slow
+@test "S-15: request to learn.microsoft.com (issue #175 planning-research tier) succeeds" {
+    _s_require_answered learn.microsoft.com
+    run proxy_logs
+    [[ "$output" =~ TCP_TUNNEL/200[[:space:]]+[0-9]+[[:space:]]+CONNECT[[:space:]]+learn\.microsoft\.com:443 ]]
+}
+
+# bats test_tags=slow
+@test "S-16: request to docs.github.com (issue #175 planning-research tier) succeeds" {
+    _s_require_answered docs.github.com
+    run proxy_logs
+    [[ "$output" =~ TCP_TUNNEL/200[[:space:]]+[0-9]+[[:space:]]+CONNECT[[:space:]]+docs\.github\.com:443 ]]
+}
+
+# bats test_tags=slow
+@test "S-17: request to pmc.ncbi.nlm.nih.gov (issue #175 planning-research tier) succeeds" {
+    _s_require_answered pmc.ncbi.nlm.nih.gov
+    run proxy_logs
+    [[ "$output" =~ TCP_TUNNEL/200[[:space:]]+[0-9]+[[:space:]]+CONNECT[[:space:]]+pmc\.ncbi\.nlm\.nih\.gov:443 ]]
+}
+
+# bats test_tags=slow
+@test "S-18: request to aclanthology.org (issue #175 planning-research tier) succeeds" {
+    _s_require_answered aclanthology.org
+    run proxy_logs
+    [[ "$output" =~ TCP_TUNNEL/200[[:space:]]+[0-9]+[[:space:]]+CONNECT[[:space:]]+aclanthology\.org:443 ]]
 }
 
 # bats test_tags=slow

@@ -402,19 +402,39 @@ research whose hosts are not known in advance, which this design does not.
 It needs its own decision on inputs, outputs and credentials, and would need
 the network separation made here.
 
-## Open question
+## Step 1 result
 
-Whether the six tracked hosts serve automated clients. Some sites refuse
-them, and the allowlist cannot change that. Step 1 checks it, and a host that
-does not serve content is dropped from Decision 6.
+Run on the operator's hosts on 2026-12-24, rootless Podman, with throwaway
+networks, containers and image. Every check passed on both stacks, except as
+noted for one site.
+
+| Check | Debian 13: Podman 5.4.2, aardvark-dns 1.14.0 | Ubuntu 24.04: Podman 4.9.3, aardvark-dns 1.4.0 |
+|---|---|---|
+| Internal network created and removed around a dual-homed proxy | Pass | Pass |
+| Session resolves its proxy straight after start | First try | First try |
+| Another session's proxy by name; by address on its network; by address on egress | curl exit 5; 7; 7 | curl exit 5; 7; 7 |
+| Squid starts with an empty list, and reads a mounted one | Pass | Pass |
+| Local host: allowed on 443 for its project; refused for the other, on 8443 and over HTTP | Pass | Pass |
+| Five of the six hosts return the page asked for | Yes | Yes |
+| `pmc.ncbi.nlm.nih.gov` | Browser check (reCAPTCHA) | The article |
+
+The same addresses answered from where they should, so the refusals in the
+third row are not a dead proxy.
+
+`pmc.ncbi.nlm.nih.gov` stays in Decision 6: it serves content, but not
+reliably to an automated client. What decides which answer it gives was not
+investigated. The requests used `curl`; `WebFetch` was not tested.
+
+The proxy did not stop on `SIGTERM` within the engine's 10 seconds and was
+killed, on both stacks. `cleanup()` already waits for this today.
 
 ## Implementation plan
 
 Case E, with Case C scope. Test IDs and floors are settled in
 implementation; both CI floors rise by the number of tests added.
 
-1. Spike on the operator's hosts, not committed. A failure here returns the
-   design to Draft:
+1. Spike on the operator's hosts, not committed: done; see "Step 1 result".
+   It checked that:
    1. Podman, on both aardvark-dns versions, creates an internal network,
       connects a running proxy and removes the network after both containers
       are gone.

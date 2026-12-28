@@ -3,6 +3,11 @@
 ## Status
 Accepted (amended 2026-12-02)
 
+Decision 2 is superseded in part by `0175-local-squid-allowlist.md`,
+Decision 4 (2026-12-28): `start.sh` creates an internal network per session,
+`claude-net-<pid>`, instead of requiring a shared `claude-net`. It applies
+the same check to it. The other decisions stand.
+
 ## Corrections
 
 Factual corrections only, dated. Where a correction changes what a decision

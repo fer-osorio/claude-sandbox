@@ -121,7 +121,7 @@ In priority order:
 |---|---|
 | `bats-core` available in the WSL2/host environment | Shell-native, matches the all-bash tooling already used throughout the project; no new language runtime |
 | Docker is the engine under test for v1.0 | Migration has not yet occurred; suite is written engine-agnostically per §3.4 to avoid rework |
-| `claude-net` Docker network may already exist from real usage | Suite must not assume a clean-slate network; see §5.3 |
+| The `claude-egress` network may already exist from real usage | Suite must not assume a clean-slate network; see §5.3 |
 | Test execution happens on the same machine where `claude-sandbox` is normally used | No remote or CI execution target in scope |
 
 ---
@@ -226,14 +226,22 @@ gate. Its ID is unchanged.
 | ID | Test | Assertion |
 |---|---|---|
 | S-1 | Allowed domain succeeds | Request to an allowlisted domain from a sibling container routed through the test proxy returns `TCP_TUNNEL/200` in the access log |
-| S-2 | Blocked domain refused | Request to a non-allowlisted domain returns `TCP_DENIED/403` or connection refusal — the higher-value direction; a misconfiguration that accidentally allows everything is otherwise silent |
+| S-2 | Blocked domain refused | Request to a non-allowlisted domain is logged as `TCP_DENIED/403` for that host, in the field order `start.sh`'s exit report reads — the higher-value direction; a misconfiguration that accidentally allows everything is otherwise silent |
 | S-3 | Access log completeness | Every attempted connection in this group produces exactly one parseable log line (Repudiation control, directly testable) — `setup_file()` issues all requests once into a shared log, so the count covers S-1 through S-6, not only the first two |
 | S-4 | `docs.anthropic.com` reachable | Reference-tier allowlist addition from issue #32 resolves and tunnels |
 | S-5 | `code.claude.com` reachable | Reference-tier allowlist addition from issue #32 resolves and tunnels |
 | S-6 | `mintcdn.com` reachable | The `dstdom_regex` CDN exception from issue #32, curled at the bare apex — Mintlify's CSP documentation lists plain `mintcdn.com` as required, so it is a directly-addressable host and not merely a wildcard zone |
 | S-10 | `doc.rust-lang.org` reachable | Reference-tier allowlist addition from issue #199 resolves and tunnels |
 | S-11 | crates.io fetch through the proxy | `cargo fetch` of an exact-pinned, dependency-free crate succeeds from `claude-rust`, the access log shows `TCP_TUNNEL/200` for `index.crates.io` and `static.crates.io` and no denied crates.io or rust-lang.org host, and the crate lands in `$CARGO_HOME` (#199). The log lines also show cargo used the proxy rather than the direct route |
-| S-12 | No route out but the proxy | From `claude-base` on `claude-net`: a direct connection to an IP literal fails with curl exit 7 or 28, one by name fails, and a DNS query sent straight to the network's resolver returns no answer records. Positive control: the same direct probes succeed from `claude-egress`, so no internet fails the test instead of passing it (#200) |
+| S-12 | No route out but the proxy | From `claude-base` on an internal session network: a direct connection to an IP literal fails with curl exit 7 or 28, one by name fails, and a DNS query sent straight to the network's resolver returns no answer records. Positive control: the same direct probes succeed from `claude-egress`, so no internet fails the test instead of passing it (#200) |
+| S-13 | `www.anthropic.com` reachable | Reference-tier allowlist addition from issue #175 resolves and tunnels |
+| S-14 | `agentskills.io` reachable | Reference-tier allowlist addition from issue #175 resolves and tunnels |
+| S-15 | `learn.microsoft.com` reachable | Planning-research-tier allowlist addition from issue #175 resolves and tunnels |
+| S-16 | `docs.github.com` reachable | Planning-research-tier allowlist addition from issue #175 resolves and tunnels |
+| S-17 | `pmc.ncbi.nlm.nih.gov` reachable | Planning-research-tier allowlist addition from issue #175 resolves and tunnels |
+| S-18 | `aclanthology.org` reachable | Planning-research-tier allowlist addition from issue #175 resolves and tunnels |
+| S-19 | Another session's proxy unreachable | From a client on one session network, the proxy of a second session does not answer by name, by its address on that session's network, or by its address on `claude-egress`. Positive control: each of the three works from a place that should reach it, so a dead proxy fails the test instead of passing it (#175) |
+| S-20 | Local host allowed only where it is mounted | A proxy with `docs.rs` mounted as its local allowlist opens a tunnel to it on port 443, and refuses it on port 8443 and over plain HTTP. A proxy on the image's empty file refuses it (#175) |
 
 Mirrors `docs/squid-proxy-guide.md` Part 3 Step 5 exactly, wrapped as assertions instead of manual `docker logs` inspection.
 
@@ -322,7 +330,14 @@ operator's real `config.local.sh`.
 | C-37 | Empty registry listed | Says so and exits 0 |
 | C-38 | `creds.sh list --all` | Key names for every project, no value, and a file that fails to decrypt is reported without stopping the loop |
 | C-39 | Argument errors | On stderr, checked before `age` or the store, and naming the command that fixes them |
-| C-50 | Routable `claude-net` refused | `start.sh` aborts before any `run` when `claude-net` is not internal or `claude-egress` is missing, naming the command that fixes it; with both, the proxy starts on `claude-egress` and is connected to `claude-net` before the session starts (#200) |
+| C-50 | A session network of its own, internal | `start.sh` creates `claude-net-<pid>` with `--internal`, starts the proxy on `claude-egress`, connects it, then starts the session, and removes the network after the proxy. It aborts before any `run` when the network is not internal (#200), and before creating anything when `claude-egress` is missing (#175) |
+| C-51 | A failed launch cleans up after itself | With each step made to fail in turn, `start.sh` starts nothing further and removes the proxy and the network it created, never one it did not. The session's exit status is kept, and a network that cannot be removed is reported with the command (#175) |
+| C-52 | Local hosts selected and staged | A project gets the hosts of `[*]` and of the section whose resolved path is its own, not a parent's, a child's or a longer name's. They reach the proxy container alone, read-only and mode 0644, and the staged copy is removed on exit (#175) |
+| C-53 | Invalid allowlist line refused | Each invalid form, in a section for another project, aborts before anything is created and names the line. Control characters in it do not reach the terminal (#175) |
+| C-54 | Allowlist file absent, misplaced or unreadable | Absent, or with nothing for the project: a session with the tracked list only and no mount. Inside the project, directly or through a symlink, or not a readable file: refused (#175) |
+| C-55 | Allowlist location | `LOCAL_ALLOWLIST`, else `XDG_CONFIG_HOME`, else `~/.config`, never merged. A stored credential named `LOCAL_ALLOWLIST` is refused (#175) |
+| C-56 | Refused hosts reported at exit | Counts per host, most refused first, at most 30, the rest counted. A plain HTTP URL is cut to its host. A name with other characters, or too long, is counted as malformed and not printed (#175) |
+| C-57 | The report changes nothing else | No output when nothing was refused, a warning when the log cannot be read, and in every case the session's exit status and the cleanup are kept (#175) |
 
 ### 4.7 Group 7 — Documentation Integrity
 
@@ -431,7 +446,7 @@ These conventions are binding for every test group above; a test that doesn't fo
 | Build-test images | Isolated `:test` tags (`claude-base:test`) | Never overwrites a tag a real session might be using concurrently |
 | Build-test image lifecycle | **Removed after every run** — no caching across runs (Decision, 2026-07-09) | Prioritizes correctness over speed at this stage: a cached stale test image could mask a real Dockerfile regression, which directly undermines Goal 1 (regression safety for the migration). Caching is deferred to future work (§11) once the suite is trusted and speed becomes the binding constraint. |
 | Runtime/behavior-test images | The real production tags (`claude-base`, `claude-crypto`, etc.), read-only usage — never mutated by a test | Testing `start.sh` against a synthetic image doesn't validate what a developer actually runs |
-| Network | Reuse `claude-net` if present; create if absent; **never delete it in teardown** | Shared resource — deleting it under a concurrent real session is a self-inflicted DoS |
+| Network | Reuse `claude-egress` if present; create if absent; **never delete it in teardown**. Session networks are created as `test-claude-net-*` and removed (#175) | `claude-egress` is shared — deleting it under a concurrent real session is a self-inflicted DoS |
 | Fixture projects | `tests/fixtures/<scenario>/`, committed to the repo | Synthetic, non-sensitive, reviewable in a diff |
 | Fixture content | **Genuinely minimal** — an empty directory for generic scenarios, a trivial `CMakeLists.txt` for T-2, a trivial `.tex` for T-3 (Decision, 2026-07-09) | Fastest path to a working suite; validates the toolchain is *present and functional*, not that it handles realistic project complexity. Realistic fixtures deferred to future work (§11) once profile-specific edge cases become a concern. |
 | Cleanup | `trap` per test, scoped strictly to the `test-` prefix | A blanket `docker ps -aq \| xargs rm` in teardown is the fastest way to remove a container the operator didn't intend to touch |
@@ -551,7 +566,7 @@ Per Goal 4, every test group includes at least one refusal/rejection case (R-4, 
 
 | Threat | Risk | Mitigation |
 |---|---|---|
-| **Tampering (T)** | A test's teardown accidentally removes a real, non-test container or the shared network | `test-` prefix scoping (§5) enforced in every trap; `claude-net` explicitly exempted from deletion |
+| **Tampering (T)** | A test's teardown accidentally removes a real, non-test container or the shared network | `test-` prefix scoping (§5) enforced in every trap; `claude-egress` explicitly exempted from deletion |
 | **Information Disclosure (I)** | A dummy credential or fixture leaks something sensitive via captured test output | No real credentials ever enter the suite (§7.2); fixtures are minimal, synthetic, and committed in the clear |
 | **Repudiation (R)** | A test failure isn't traceable to what it validated | Every test ID (B-*, R-*, S-*, G-*, T-*, C-*, D-*, P-*) maps to a specific line in this document and, transitively, to a specific claim in the source SDDs (§9) |
 | **Denial of Service (D)** | A stuck or crashed test leaves containers/images accumulating on the dev machine | `trap`-based cleanup (§5) on every test, not just on clean exit |

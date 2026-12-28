@@ -5,7 +5,7 @@
 # `teardown_registered` so cleanup runs even when a test fails or is
 # interrupted. Scoped strictly to the "test-" container name prefix and
 # ":test" image tag (SDD §5) — this refuses to touch anything else,
-# including the shared claude-net network, so a stuck test can never take
+# including the shared claude-egress network, so a stuck test can never take
 # out a real developer session.
 
 TEARDOWN_CONTAINERS=()

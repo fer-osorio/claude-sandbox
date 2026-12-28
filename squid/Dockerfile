@@ -5,6 +5,10 @@ RUN apt-get update && apt-get install -y --no-install-recommends squid \
 
 COPY squid.conf /etc/squid/squid.conf
 
+# Empty: no local hosts. start.sh mounts a project's own list over it (see
+# docs/designs/0175-local-squid-allowlist.md, Decision 3).
+RUN touch /etc/squid/local-allowlist
+
 EXPOSE 3128
 
 # Non-root execution (addition beyond the original guide — see SDD §6.4).

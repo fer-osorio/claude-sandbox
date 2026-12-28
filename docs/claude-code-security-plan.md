@@ -269,16 +269,15 @@ The script validates that the named image exists before attempting to run it, an
 
 #### 2.8 — Set up the restricted Docker network
 
-Create the two shared networks once:
+Create the network the proxies share, once:
 
 ```bash
-docker network create --internal claude-net
 docker network create claude-egress
 ```
 
-`claude-net` is internal, so it has no route out. Every session joins it and nothing else. The Squid proxy joins both networks, which makes it the only path from a session to the internet: a client that ignores `HTTPS_PROXY` reaches nothing. `start.sh` refuses to launch on a `claude-net` that is not internal, and S-12 asserts from a session image that no direct connection and no external DNS answer get out. The DNS half holds only where the network's resolver does not forward external names: observed on aardvark-dns 1.14.0 and 1.16.0, not on 1.4.0, where DNS is still a way out (#205). See `docs/designs/0200-egress-only-through-the-proxy.md` and Change 30.
+Each session gets a second network of its own, `claude-net-<pid>`, which `start.sh` creates at launch and removes on exit. It is internal, so it has no route out, and only the session and its Squid proxy join it. The proxy joins both networks, which makes it the only path from a session to the internet: a client that ignores `HTTPS_PROXY` reaches nothing. `start.sh` aborts if the network it created is not internal, S-19 asserts that a session cannot use another session's proxy, and S-12 asserts from a session image that no direct connection and no external DNS answer get out. The DNS half holds only where the network's resolver does not forward external names: observed on aardvark-dns 1.14.0 and 1.16.0, not on 1.4.0, where DNS is still a way out (#205). See `docs/designs/0200-egress-only-through-the-proxy.md`, `docs/designs/0175-local-squid-allowlist.md`, and Changes 30 and 33.
 
-These networks are created once and reused by every project container. What varies per project is which endpoints you allow through the proxy via the Squid configuration — not the networks themselves.
+`claude-egress` is created once and reused by every proxy. What varies per project is which hosts its proxy allows beyond the tracked list (2.9).
 
 **How to restrict outbound traffic:** Docker does not have a simple built-in allowlist for domains. There are two approaches:
 
@@ -287,11 +286,16 @@ These networks are created once and reused by every project container. What vari
 
 Note: Docker's `--add-host` flag is **not** a network restriction mechanism — it only adds static DNS entries to a container's `/etc/hosts` file and does not prevent connections to any destination. Do not use it as a substitute for proper traffic filtering.
 
-**Threat model note:** Network allowlisting is your primary defense against **Information Disclosure (I)** via exfiltration. Without it, a compromised Claude session could transmit your workspace contents to an external server. With the Squid proxy as the only route out, any connection attempt to a non-allowlisted domain is refused before a single byte leaves the host. That holds only because `claude-net` is internal: before Change 30 it routed, and the allowlist bound only clients that honored `HTTPS_PROXY`.
+**Threat model note:** Network allowlisting is your primary defense against **Information Disclosure (I)** via exfiltration. Without it, a compromised Claude session could transmit your workspace contents to an external server. With the Squid proxy as the only route out, any connection attempt to a non-allowlisted domain is refused before a single byte leaves the host. That holds only because the session's network is internal: before Change 30 it routed, and the allowlist bound only clients that honored `HTTPS_PROXY`.
 
 #### 2.9 — Add the Squid proxy container
 
-See the companion *Squid Proxy Implementation Guide* for the full setup. In brief, you will run Squid as a second container, started on `claude-egress` and connected to `claude-net`, and configure the Claude Code container to send its HTTP/HTTPS traffic through it; the internal network leaves it no other way. The Squid configuration file is your explicit, human-readable allowlist — the single document that defines exactly what outbound connections are permitted.
+See the companion *Squid Proxy Implementation Guide* for the full setup. In brief, you will run Squid as a second container, started on `claude-egress` and connected to the session's network, and configure the Claude Code container to send its HTTP/HTTPS traffic through it; the internal network leaves it no other way. Two files define what outbound connections are permitted:
+
+- **`squid/squid.conf`**, tracked and reviewed, applies to every session.
+- **The local allowlist**, `~/.config/claude-sandbox/allowlist` on the host, adds exact hostnames for one project or for every project on the machine, over HTTPS on port 443 only. It is not reviewed by anyone but the operator, so `start.sh` names the local hosts in force at launch. No session mounts it, and `start.sh` aborts if it lies inside the project directory.
+
+At exit, `start.sh` lists the hosts the proxy refused, so that a needed host can be added deliberately. See `docs/designs/0175-local-squid-allowlist.md` and Change 33.
 
 ---
 
@@ -387,7 +391,7 @@ docker run ... claude-sandbox
 cp ~/.claude/logs/ "$PROJECT_DIR/.claude-session-logs/$(date +%Y%m%d_%H%M%S)/"
 ```
 
-The Squid proxy access log (see Phase 2.5 and the companion guide) provides a third audit trail: one line per outbound connection attempted, showing destination, timestamp, bytes, and permit/deny outcome. Any `TCP_TUNNEL` to a domain you did not intentionally allowlist is a red flag worth investigating.
+The Squid proxy access log (see Phase 2.5 and the companion guide) provides a third audit trail: one line per outbound connection attempted, showing destination, timestamp, bytes, and permit/deny outcome. The log is removed with the proxy container when the session ends; only the refused hosts are reported then, so allowed connections have to be read while the session runs. Any `TCP_TUNNEL` to a domain you did not intentionally allowlist is a red flag worth investigating.
 
 Review all three log sources periodically. Unexpected `curl` calls, writes to unusual paths, or large data transfers are indicators of compromise.
 
@@ -508,3 +512,5 @@ three files under `tests/`.
 | 29 | Rust Profile and the `crypto-rust` Combination Added |
 | 30 | Sessions Reach the Internet Only Through the Proxy |
 | 31 | Node 22, Documentation Checkers and the docs Profile Added |
+| 32 | Six Research and Reference Hosts Added to the Squid Allowlist |
+| 33 | Local Allowlist, One Network per Session, Refused Hosts Reported |

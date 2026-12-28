@@ -2,9 +2,9 @@
 # test_squid_isolation.bats — Group 3: Squid Egress Enforcement (SDD §4.3)
 #
 # Slow tier. Builds a test-tagged Squid image and runs it as a sibling
-# container on the shared networks, as start.sh does: started on
-# claude-egress, then connected to the internal claude-net its clients are
-# on (never deleting either network, per SDD §5; #200). All allowed requests and the one blocked request are made
+# container, as start.sh does: started on the shared claude-egress (never
+# deleted, per SDD §5), then connected to an internal network of its own that
+# its clients are on (#200, #175). All allowed requests and the one blocked request are made
 # in setup_file() so every assertion reads the same accumulated access
 # log. State crosses the setup_file/test/teardown_file process boundary
 # via BATS_FILE_TMPDIR, since each of those runs in its own subshell.
@@ -45,9 +45,20 @@
 # S-10 covers doc.rust-lang.org, and S-11 the crates.io hosts by letting
 # cargo fetch a crate, both from issue #199.
 #
+# S-13 to S-18 cover the six hosts from issue #175
+# (docs/designs/0175-local-squid-allowlist.md, Decision 6). Like S-7 to S-9
+# they assert that the policy allows the host, not that the site returns the
+# page asked for: pmc.ncbi.nlm.nih.gov may answer with a browser check.
+#
+# S-19 covers the separation between sessions (#175, Decision 4): a second
+# proxy and client on a second network, which the first client cannot use.
+#
+# S-20 covers the local allowlist (#175, Decision 3): the second proxy has
+# docs.rs mounted as a local host, as start.sh would, and the first does not.
+#
 # S-12 covers the route around the proxy (#200,
 # docs/designs/0200-egress-only-through-the-proxy.md): from a session image
-# on claude-net, no direct connection and no external DNS answer. Its
+# on a session network, no direct connection and no external DNS answer. Its
 # positive control runs the same probes from claude-egress, so a runner with
 # no internet fails S-12 as inconclusive instead of passing it.
 #
@@ -123,17 +134,36 @@ setup_file() {
         return 1
     fi
 
-    engine_ensure_network claude-net
-    engine_ensure_network claude-egress
+    engine_ensure_egress
+    # One internal network per session, as start.sh creates them. The second
+    # is S-19's other session.
+    local net="test-claude-net-$$" other_net="test-claude-net-other-$$" n
+    for n in "$net" "$other_net"; do
+        engine_network create --internal "$n" >&2
+        echo "$n" >> "${BATS_FILE_TMPDIR}/networks"
+    done
     engine_build -t claude-squid:test "$SQUID_DIR" >&2
 
     proxy_name="test-claude-squid-$$"
     engine_run -d --name "$proxy_name" --network claude-egress claude-squid:test >&2
     echo "$proxy_name" > "${BATS_FILE_TMPDIR}/proxy_name"
-    engine_network connect claude-net "$proxy_name" >&2
+    engine_network connect "$net" "$proxy_name" >&2
+
+    # S-20's local host, mounted with start.sh's flags. The first proxy runs
+    # on the image's empty file, as a session without local hosts does.
+    other_proxy_name="test-claude-squid-other-$$"
+    local relabel_arg=""
+    [ "$ENGINE" = "podman" ] && relabel_arg=",relabel=shared"
+    echo "docs.rs" > "${BATS_FILE_TMPDIR}/local-allowlist"
+    chmod 0644 "${BATS_FILE_TMPDIR}/local-allowlist"
+    engine_run -d --name "$other_proxy_name" --network claude-egress \
+        --mount "type=bind,source=${BATS_FILE_TMPDIR}/local-allowlist,target=/etc/squid/local-allowlist,readonly${relabel_arg}" \
+        claude-squid:test >&2
+    echo "$other_proxy_name" > "${BATS_FILE_TMPDIR}/other_proxy_name"
+    engine_network connect "$other_net" "$other_proxy_name" >&2
 
     # One client for every request, as a real session has one long-lived
-    # client container. A container starting on claude-net makes aardvark-dns
+    # client container. A container starting makes aardvark-dns
     # 1.4.0 drop queries for several seconds (#101 probe run 39638126824:
     # 10 of 20 lookups lost one or two tries with a container starting, 0 of
     # 20 without). The harness used to start a fresh curl container per
@@ -142,10 +172,14 @@ setup_file() {
     # NONE_NONE/500, after which the retry is answered from Squid's negative
     # cache.
     client_name="test-claude-squid-client-$$"
-    engine_run -d --name "$client_name" --network claude-net \
+    engine_run -d --name "$client_name" --network "$net" \
         --env HTTPS_PROXY="http://${proxy_name}:3128" \
         docker.io/curlimages/curl:latest sleep 86400 >&2
     echo "$client_name" > "${BATS_FILE_TMPDIR}/client_name"
+    other_client_name="test-claude-squid-other-client-$$"
+    engine_run -d --name "$other_client_name" --network "$other_net" \
+        docker.io/curlimages/curl:latest sleep 86400 >&2
+    echo "$other_client_name" > "${BATS_FILE_TMPDIR}/other_client_name"
 
     # S-11's client, started here rather than in the test for the same
     # reason: a container starting inside the test would open the
@@ -153,7 +187,7 @@ setup_file() {
     # fails S-11 alone, not every test in the file.
     if engine_inspect claude-rust > /dev/null 2>&1; then
         rust_client_name="test-claude-squid-rust-$$"
-        engine_run -d --name "$rust_client_name" --network claude-net \
+        engine_run -d --name "$rust_client_name" --network "$net" \
             --env HTTP_PROXY="http://${proxy_name}:3128" \
             --env HTTPS_PROXY="http://${proxy_name}:3128" \
             --env NO_PROXY="localhost,127.0.0.1" \
@@ -168,7 +202,7 @@ setup_file() {
     # route must work for S-12's negative result to mean anything.
     if engine_inspect claude-base > /dev/null 2>&1; then
         session_client_name="test-claude-squid-session-$$"
-        engine_run -d --name "$session_client_name" --network claude-net \
+        engine_run -d --name "$session_client_name" --network "$net" \
             --env HTTP_PROXY="http://${proxy_name}:3128" \
             --env HTTPS_PROXY="http://${proxy_name}:3128" \
             --env NO_PROXY="localhost,127.0.0.1" \
@@ -270,7 +304,8 @@ _s_diagnose() {
 
 teardown_file() {
     local c
-    for c in client_name rust_client_name session_client_name egress_client_name; do
+    for c in client_name rust_client_name session_client_name egress_client_name \
+             other_client_name other_proxy_name; do
         client_name="$(cat "${BATS_FILE_TMPDIR}/${c}" 2>/dev/null || true)"
         if [ -n "$client_name" ] && [[ "$client_name" == test-* ]]; then
             engine_rm -f "$client_name" > /dev/null 2>&1 \
@@ -283,6 +318,12 @@ teardown_file() {
         engine_rm -f "$proxy_name" > /dev/null 2>&1 \
             || echo "WARNING: teardown failed to remove container '$proxy_name'" >&2
     fi
+    # Last: a network with a container on it cannot be removed.
+    while IFS= read -r c; do
+        [[ "$c" == test-* ]] || continue
+        engine_network rm "$c" > /dev/null 2>&1 \
+            || echo "WARNING: teardown failed to remove network '$c'" >&2
+    done < <(cat "${BATS_FILE_TMPDIR}/networks" 2>/dev/null || true)
     engine_rmi -f claude-squid:test > /dev/null 2>&1 \
         || echo "WARNING: teardown failed to remove image 'claude-squid:test'" >&2
 }
@@ -311,7 +352,9 @@ _s_retries=0
 # assertions read them in; S-3 reads all of them.
 _S_HOSTS=(api.anthropic.com example.com docs.anthropic.com code.claude.com
           mintcdn.com arxiv.org datatracker.ietf.org www.rfc-editor.org
-          doc.rust-lang.org)
+          doc.rust-lang.org www.anthropic.com agentskills.io
+          learn.microsoft.com docs.github.com pmc.ncbi.nlm.nih.gov
+          aclanthology.org)
 
 # Fails the calling test if setup could not get an answer for any host it
 # names, printing setup's diagnosis as that test's own output. Without it the
@@ -349,7 +392,7 @@ _s_terminal() {
 #
 #   no line at all — the request never reached the proxy, so curl could not
 #   resolve the proxy's own container name. That is aardvark-dns answering
-#   authoritatively for claude-net, and each curl invocation re-resolves
+#   authoritatively for that network, and each curl invocation re-resolves
 #   it, so a short retry is the right response.
 #
 #   a non-terminal line — the proxy parsed the request and reached no
@@ -415,7 +458,8 @@ proxy_request() {
 @test "S-2: request to a blocked domain is refused (TCP_DENIED/403)" {
     _s_require_answered example.com
     run proxy_logs
-    [[ "$output" == *"TCP_DENIED"* ]] || [[ "$output" == *"/403"* ]]
+    # The field order start.sh's exit report reads (#175, Decision 5).
+    [[ "$output" =~ TCP_DENIED/403[[:space:]]+[0-9]+[[:space:]]+CONNECT[[:space:]]+example\.com:443 ]]
 }
 
 # bats test_tags=slow
@@ -424,9 +468,8 @@ proxy_request() {
     run proxy_logs
     [ "$status" -eq 0 ]
     line_count=$(echo "$output" | grep -cE '^[0-9]+\.[0-9]+[[:space:]]+[0-9]+[[:space:]]+[0-9.]+[[:space:]]+\S+/[0-9]+')
-    # One line per request issued in setup_file: 5 from issue #32's era, the
-    # 3 planning-research hosts from issue #91 and doc.rust-lang.org (#199). The bound is set at the
-    # number of requests, not below it — a floor below the real count stops
+    # One line per request issued in setup_file. The bound is the number of
+    # hosts requested, not below it — a floor below the real count stops
     # detecting a request that silently produced no log line at all, which is
     # the failure this test exists to catch.
     #
@@ -434,7 +477,7 @@ proxy_request() {
     # leaves the failed attempt's NONE_NONE/500 line in the log as well. Those
     # extra lines are a record of what was attempted; what must never happen
     # is fewer than one line per host.
-    [ "$line_count" -ge 9 ]
+    [ "$line_count" -ge "${#_S_HOSTS[@]}" ]
 }
 
 # bats test_tags=slow
@@ -484,6 +527,48 @@ proxy_request() {
     _s_require_answered doc.rust-lang.org
     run proxy_logs
     [[ "$output" =~ TCP_TUNNEL/200[[:space:]]+[0-9]+[[:space:]]+CONNECT[[:space:]]+doc\.rust-lang\.org:443 ]]
+}
+
+# bats test_tags=slow
+@test "S-13: request to www.anthropic.com (issue #175 Reference tier) succeeds" {
+    _s_require_answered www.anthropic.com
+    run proxy_logs
+    [[ "$output" =~ TCP_TUNNEL/200[[:space:]]+[0-9]+[[:space:]]+CONNECT[[:space:]]+www\.anthropic\.com:443 ]]
+}
+
+# bats test_tags=slow
+@test "S-14: request to agentskills.io (issue #175 Reference tier) succeeds" {
+    _s_require_answered agentskills.io
+    run proxy_logs
+    [[ "$output" =~ TCP_TUNNEL/200[[:space:]]+[0-9]+[[:space:]]+CONNECT[[:space:]]+agentskills\.io:443 ]]
+}
+
+# bats test_tags=slow
+@test "S-15: request to learn.microsoft.com (issue #175 planning-research tier) succeeds" {
+    _s_require_answered learn.microsoft.com
+    run proxy_logs
+    [[ "$output" =~ TCP_TUNNEL/200[[:space:]]+[0-9]+[[:space:]]+CONNECT[[:space:]]+learn\.microsoft\.com:443 ]]
+}
+
+# bats test_tags=slow
+@test "S-16: request to docs.github.com (issue #175 planning-research tier) succeeds" {
+    _s_require_answered docs.github.com
+    run proxy_logs
+    [[ "$output" =~ TCP_TUNNEL/200[[:space:]]+[0-9]+[[:space:]]+CONNECT[[:space:]]+docs\.github\.com:443 ]]
+}
+
+# bats test_tags=slow
+@test "S-17: request to pmc.ncbi.nlm.nih.gov (issue #175 planning-research tier) succeeds" {
+    _s_require_answered pmc.ncbi.nlm.nih.gov
+    run proxy_logs
+    [[ "$output" =~ TCP_TUNNEL/200[[:space:]]+[0-9]+[[:space:]]+CONNECT[[:space:]]+pmc\.ncbi\.nlm\.nih\.gov:443 ]]
+}
+
+# bats test_tags=slow
+@test "S-18: request to aclanthology.org (issue #175 planning-research tier) succeeds" {
+    _s_require_answered aclanthology.org
+    run proxy_logs
+    [[ "$output" =~ TCP_TUNNEL/200[[:space:]]+[0-9]+[[:space:]]+CONNECT[[:space:]]+aclanthology\.org:443 ]]
 }
 
 # bats test_tags=slow
@@ -549,7 +634,7 @@ except socket.timeout:
 '
 
 # bats test_tags=slow
-@test "S-12: a session on claude-net has no route out but the proxy: no direct TCP, no external DNS" {
+@test "S-12: a session on its internal network has no route out but the proxy: no direct TCP, no external DNS" {
     # #200. A literal IP tests the route without DNS; the name tests both.
     # 1.1.1.1 and docs.rs are arbitrary reachable targets, and docs.rs is
     # refused by the allowlist, so neither can pass through the proxy.
@@ -568,7 +653,7 @@ except socket.timeout:
         engine_exec "$egress" curl -sS -k --noproxy '*' -m 10 -o /dev/null "$target" >&2 || rc=$?
         if [ "$rc" -ne 0 ]; then
             echo "inconclusive: direct ${target} from claude-egress failed (curl exit ${rc});" >&2
-            echo "the session-side result would not show that claude-net is what stops it" >&2
+            echo "the session-side result would not show that the internal network is what stops it" >&2
             return 1
         fi
     done
@@ -578,7 +663,7 @@ except socket.timeout:
     rc=0
     engine_exec "$session" curl -sS -k --noproxy '*' -m 10 -o /dev/null https://1.1.1.1/ >&2 || rc=$?
     if [ "$rc" -ne 7 ] && [ "$rc" -ne 28 ]; then
-        echo "direct connection to 1.1.1.1 from claude-net: curl exit ${rc}, expected 7 or 28" >&2
+        echo "direct connection to 1.1.1.1 from the session network: curl exit ${rc}, expected 7 or 28" >&2
         return 1
     fi
 
@@ -586,7 +671,7 @@ except socket.timeout:
     rc=0
     engine_exec "$session" curl -sS --noproxy '*' -m 10 -o /dev/null https://docs.rs/ >&2 || rc=$?
     if [ "$rc" -eq 0 ]; then
-        echo "direct connection to docs.rs from claude-net succeeded" >&2
+        echo "direct connection to docs.rs from the session network succeeded" >&2
         return 1
     fi
 
@@ -596,7 +681,98 @@ except socket.timeout:
     [ -n "$ns" ] || { echo "no nameserver in the session client's resolv.conf" >&2; return 1; }
     answers="$(engine_exec "$session" python3 -c "$_S_DNS_QUERY" "$ns" docs.rs)"
     if [ "$answers" != 0 ] && [ "$answers" != none ]; then
-        echo "resolver ${ns} answered docs.rs with ${answers} record(s): DNS reaches outside claude-net" >&2
+        echo "resolver ${ns} answered docs.rs with ${answers} record(s): DNS reaches outside the session network" >&2
         return 1
     fi
+}
+
+# CONNECT through proxy $2 from container $1, to $3 (default: a tracked host).
+# Prints "<curl exit> <CONNECT status>"; --proxy overrides the container's
+# HTTPS_PROXY.
+_s_connect_via() {
+    local out rc=0
+    out="$(engine_exec "$1" curl -sS -m 10 -o /dev/null -w '%{http_connect}' \
+        --proxy "http://$2:3128" "${3:-https://api.anthropic.com}" 2> /dev/null)" || rc=$?
+    echo "${rc} ${out:-000}"
+}
+
+_s_address() {
+    engine_inspect "$1" --format "{{(index .NetworkSettings.Networks \"$2\").IPAddress}}"
+}
+
+# bats test_tags=slow
+@test "S-19: a session cannot use another session's proxy, by name or by address" {
+    # #175, docs/designs/0175-local-squid-allowlist.md, Decision 4. Every
+    # route tried from the wrong session is first shown to work from a place
+    # that should have it, so a dead proxy cannot pass for separation.
+    local client other_client egress other_proxy other_net addr egress_addr got target
+    client="$(cat "${BATS_FILE_TMPDIR}/client_name")"
+    other_client="$(cat "${BATS_FILE_TMPDIR}/other_client_name")"
+    egress="$(cat "${BATS_FILE_TMPDIR}/egress_client_name")"
+    other_proxy="$(cat "${BATS_FILE_TMPDIR}/other_proxy_name")"
+    other_net="$(tail -n 1 "${BATS_FILE_TMPDIR}/networks")"
+    addr="$(_s_address "$other_proxy" "$other_net")"
+    egress_addr="$(_s_address "$other_proxy" claude-egress)"
+    [ -n "$addr" ] && [ -n "$egress_addr" ] || {
+        echo "could not read the other proxy's addresses ('${addr}', '${egress_addr}')" >&2
+        return 1
+    }
+
+    for target in "$other_client $other_proxy" "$other_client $addr" "$egress $egress_addr"; do
+        got="$(_s_connect_via ${target})"
+        if [ "${got#* }" != 200 ]; then
+            echo "inconclusive: control '${target}' got curl exit and CONNECT status '${got}', expected 200" >&2
+            return 1
+        fi
+    done
+
+    # 5: the name does not resolve. 7: refused or unreachable. 28: timed out.
+    for target in "$other_proxy" "$addr" "$egress_addr"; do
+        got="$(_s_connect_via "$client" "$target")"
+        case "${got%% *}" in
+            5|7|28) ;;
+            *)
+                echo "the other session's proxy answered at ${target}: curl exit and CONNECT status '${got}'" >&2
+                return 1
+                ;;
+        esac
+    done
+}
+
+# bats test_tags=slow
+@test "S-20: a local host is allowed on port 443 by the proxy that has it, and by no other" {
+    # #175, docs/designs/0175-local-squid-allowlist.md, Decision 3. The
+    # allowed request comes first: it shows docs.rs is reachable, so the
+    # refusals below are the policy and not the network.
+    local client other_client proxy other_proxy got
+    client="$(cat "${BATS_FILE_TMPDIR}/client_name")"
+    other_client="$(cat "${BATS_FILE_TMPDIR}/other_client_name")"
+    proxy="$(cat "${BATS_FILE_TMPDIR}/proxy_name")"
+    other_proxy="$(cat "${BATS_FILE_TMPDIR}/other_proxy_name")"
+
+    got="$(_s_connect_via "$other_client" "$other_proxy" https://docs.rs)"
+    if [ "${got#* }" != 200 ]; then
+        echo "the proxy with docs.rs as a local host answered '${got}' (curl exit, CONNECT status), expected 200" >&2
+        return 1
+    fi
+
+    # Refused by the proxy without it, and on another port by the one with it.
+    got="$(_s_connect_via "$client" "$proxy" https://docs.rs)"
+    [ "${got#* }" = 403 ] || { echo "proxy without the local host: '${got}', expected 403" >&2; return 1; }
+    got="$(_s_connect_via "$other_client" "$other_proxy" https://docs.rs:8443)"
+    [ "${got#* }" = 403 ] || { echo "local host on port 8443: '${got}', expected 403" >&2; return 1; }
+
+    # Plain HTTP is not a CONNECT, so the proxy's own status is the response's.
+    got="$(engine_exec "$other_client" curl -sS -m 10 -o /dev/null -w '%{http_code}' \
+        --proxy "http://${other_proxy}:3128" http://docs.rs/ 2> /dev/null)" || true
+    [ "$got" = 403 ] || { echo "local host over plain HTTP: '${got}', expected 403" >&2; return 1; }
+
+    # Logged as a URL, the other form start.sh's exit report reads.
+    local waited=0
+    until engine_logs "$other_proxy" 2>&1 \
+        | grep -qE 'TCP_DENIED/403[[:space:]]+[0-9]+[[:space:]]+GET[[:space:]]+http://docs\.rs/'; do
+        [ "$waited" -lt "$_S_LOG_SETTLE" ] || { echo "no TCP_DENIED/403 GET line for docs.rs" >&2; return 1; }
+        sleep 1
+        waited=$((waited + 1))
+    done
 }

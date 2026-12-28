@@ -14,8 +14,7 @@ next.
 ## Quickstart
 
 ```bash
-podman network create --internal claude-net        # once (or docker)
-podman network create claude-egress                 # once
+podman network create claude-egress                 # once (or docker)
 ./build.sh                                          # build all images
 ./start.sh ~/projects/myproject crypto              # start a session
 ```

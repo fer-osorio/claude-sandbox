@@ -29,13 +29,22 @@
 #   ./start.sh @mylib                       — registry path + registry profile
 #   ./start.sh @mylib base                  — registry path, profile overridden
 #
-# Before running this for the first time, create the two networks:
-#   podman network create --internal claude-net
+# Before running this for the first time, create the proxies' network:
 #   podman network create claude-egress
 #   (or the same with docker, under ENGINE=docker)
-# claude-net has no route out; sessions join only it. The proxy joins both,
-# so it is the only way out. A routable claude-net is refused below.
-# See docs/designs/0200-egress-only-through-the-proxy.md.
+# Each session also gets a network of its own, claude-net-<pid>, created and
+# removed here. It has no route out and only the session and its proxy join
+# it, so the proxy is the only way out and no session reaches another's. See
+# docs/designs/0200-egress-only-through-the-proxy.md and
+# docs/designs/0175-local-squid-allowlist.md, Decision 4.
+#
+# Hosts one project needs, beyond squid/squid.conf, go in a local file read
+# at each launch (LOCAL_ALLOWLIST; default:
+# ~/.config/claude-sandbox/allowlist):
+#   [/home/me/projects/report]
+#   docs.example.com        # exact hostname, HTTPS on port 443 only
+#   [*]                     # every project
+#   mirror.example.com
 #
 # Profile list, image prefix, engine default, and resource/log-driver
 # settings come from config.sh (and optionally config.local.sh, gitignored,
@@ -61,6 +70,7 @@ _ENV_MAIN_LOG_MAX_FILE="${MAIN_LOG_MAX_FILE:-}"
 _ENV_PROXY_LOG_MAX_SIZE="${PROXY_LOG_MAX_SIZE:-}"
 _ENV_PROXY_LOG_MAX_FILE="${PROXY_LOG_MAX_FILE:-}"
 _ENV_CREDENTIALS_DIR="${CREDENTIALS_DIR:-}"
+_ENV_LOCAL_ALLOWLIST="${LOCAL_ALLOWLIST:-}"
 # GLOBAL_SKILLS distinguishes unset (every skill) from empty (none), so its
 # capture records whether it was set rather than collapsing the two.
 _ENV_GLOBAL_SKILLS_SET="${GLOBAL_SKILLS+set}"
@@ -82,6 +92,10 @@ PROXY_LOG_MAX_FILE="3"
 # directly by the agent. See docs/designs/0129-encrypted-credential-store.md
 # §Store location.
 CREDENTIALS_DIR="${XDG_DATA_HOME:-$HOME/.local/share}/claude-sandbox/credentials"
+# Outside it for the same kind of reason: a session opened on claude-sandbox
+# could write here and widen its own next launch. See
+# docs/designs/0175-local-squid-allowlist.md, Decision 1.
+LOCAL_ALLOWLIST="${XDG_CONFIG_HOME:-$HOME/.config}/claude-sandbox/allowlist"
 # Unset means every committed skill is injected. See
 # docs/adr/013-skill-selection-and-external-skills.md, decision 1.
 unset GLOBAL_SKILLS
@@ -99,6 +113,7 @@ MAIN_LOG_MAX_FILE="${_ENV_MAIN_LOG_MAX_FILE:-$MAIN_LOG_MAX_FILE}"
 PROXY_LOG_MAX_SIZE="${_ENV_PROXY_LOG_MAX_SIZE:-$PROXY_LOG_MAX_SIZE}"
 PROXY_LOG_MAX_FILE="${_ENV_PROXY_LOG_MAX_FILE:-$PROXY_LOG_MAX_FILE}"
 CREDENTIALS_DIR="${_ENV_CREDENTIALS_DIR:-$CREDENTIALS_DIR}"
+LOCAL_ALLOWLIST="${_ENV_LOCAL_ALLOWLIST:-$LOCAL_ALLOWLIST}"
 if [ -n "$_ENV_GLOBAL_SKILLS_SET" ]; then
     GLOBAL_SKILLS="$_ENV_GLOBAL_SKILLS"
 fi
@@ -158,6 +173,78 @@ if [ ! -d "$PROJECT_DIR" ]; then
     exit 1
 fi
 
+# Local allowlist (docs/designs/0175-local-squid-allowlist.md, Decisions 1 and
+# 2). Prints the hosts that apply to this project, one per line. The file is
+# parsed, never handed to Squid, so a line can only add one exact hostname.
+# Every line is checked, whichever project it is for, and the first invalid
+# one stops the launch.
+read_local_allowlist() {
+    # Ranges such as a-z depend on the locale.
+    local LC_ALL=C
+    local file="$1" line text path number=0 applies="" why
+    local host_re='^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{1,63}$'
+    local section_re='^\[([^]]*)\]$'
+
+    while IFS= read -r line || [ -n "$line" ]; do
+        number=$(( number + 1 ))
+        # A comment starts at the line's start or after white space, so a
+        # project path may hold a '#'.
+        text="$(LC_ALL=C sed -E 's/(^|[[:space:]])#.*$//; s/^[[:space:]]+//; s/[[:space:]]+$//' <<< "$line")"
+        [ -n "$text" ] || continue
+
+        if [[ "$text" == \[* ]]; then
+            why="a section is [*] or [/absolute/path/of/a/project]"
+            if [ "$text" = "[*]" ]; then
+                applies=yes
+                continue
+            elif [[ "$text" =~ $section_re ]] && [[ "${BASH_REMATCH[1]}" == /* ]]; then
+                # A project that is not there now is not this one.
+                path="$(realpath "${BASH_REMATCH[1]}" 2> /dev/null)" || path=""
+                applies=no
+                [ "$path" = "$PROJECT_DIR" ] && applies=yes
+                continue
+            fi
+        elif [ "${#text}" -gt 253 ] || ! [[ "$text" =~ $host_re ]]; then
+            why="a host is one exact lowercase name, such as docs.example.com: no wildcard, address, port or URL"
+        elif [ -z "$applies" ]; then
+            why="a host must come after a section, [*] or [/absolute/path/of/a/project]"
+        else
+            [ "$applies" = no ] || printf '%s\n' "$text"
+            continue
+        fi
+
+        # Quoted by the shell, so control characters are shown, not sent.
+        echo "Error: line ${number} of ${file} is not valid: ${text@Q}" >&2
+        echo "Expected: ${why}." >&2
+        return 1
+    done < "$file"
+}
+
+# An absent file means no local hosts. Anything else that is not a readable
+# file is a mistake, not an absence.
+LOCAL_HOSTS=()
+if [ -e "$LOCAL_ALLOWLIST" ] || [ -L "$LOCAL_ALLOWLIST" ]; then
+    if [ ! -f "$LOCAL_ALLOWLIST" ] || [ ! -r "$LOCAL_ALLOWLIST" ]; then
+        echo "Error: the local allowlist at $LOCAL_ALLOWLIST is not a readable file." >&2
+        exit 1
+    fi
+    # Resolved first, so a symlink or a '..' cannot hide where it is.
+    _list_real="$(realpath "$LOCAL_ALLOWLIST")"
+    case "$_list_real" in
+        "${PROJECT_DIR%/}"/*)
+            echo "Error: the local allowlist at $_list_real is inside the project directory." >&2
+            echo "The session could edit it and widen its own access at the next launch." >&2
+            echo "Move it or set LOCAL_ALLOWLIST — see docs/designs/0175-local-squid-allowlist.md, Decision 1." >&2
+            exit 1
+            ;;
+    esac
+    _hosts="$(read_local_allowlist "$LOCAL_ALLOWLIST")" || exit 1
+    [ -z "$_hosts" ] || mapfile -t LOCAL_HOSTS < <(LC_ALL=C sort -u <<< "$_hosts")
+    unset _list_real _hosts
+fi
+# A stored credential of this name then aborts instead of changing the list.
+readonly LOCAL_HOSTS
+
 GLOBAL_OVERLAY="${SANDBOX_DIR}/global-${IMAGE_TAG}"
 if is_combo "$IMAGE_TAG"; then
     # Mounting one member's overlay, or none, would silently drop the others.
@@ -190,23 +277,6 @@ if ! "$ENGINE" image inspect "$IMAGE_NAME" > /dev/null 2>&1; then
     exit 1
 fi
 
-# On a routable claude-net, a session reaches any host by ignoring
-# HTTPS_PROXY, and the allowlist binds only clients that honor it (#200).
-# Refused rather than repaired: the networks are operator-created, and
-# recreating one under running sessions would cut them off.
-if ! "$ENGINE" network inspect claude-net > /dev/null 2>&1; then
-    echo "Error: network 'claude-net' does not exist." >&2
-    echo "Create it with: $ENGINE network create --internal claude-net" >&2
-    exit 1
-fi
-if [ "$("$ENGINE" network inspect claude-net --format '{{.Internal}}')" != "true" ]; then
-    echo "Error: network 'claude-net' is not internal, so a session could reach the internet without the proxy." >&2
-    echo "Recreate it, with no session running:" >&2
-    echo "  $ENGINE network rm claude-net" >&2
-    echo "  $ENGINE network create --internal claude-net" >&2
-    echo "See docs/designs/0200-egress-only-through-the-proxy.md." >&2
-    exit 1
-fi
 if ! "$ENGINE" network inspect claude-egress > /dev/null 2>&1; then
     echo "Error: network 'claude-egress' does not exist." >&2
     echo "Create it with: $ENGINE network create claude-egress" >&2
@@ -224,7 +294,14 @@ GLOBAL_BASE="${SANDBOX_DIR}/global-claude"
 
 echo "Project:  $PROJECT_DIR"
 echo "Image:    $IMAGE_NAME"
-echo "Network:  claude-net (internal), out only via ${SQUID_IMAGE_NAME} on claude-egress (see squid/squid.conf for allowlist)"
+echo "Network:  claude-net-$$ (internal, this session only), out only via ${SQUID_IMAGE_NAME} on claude-egress (see squid/squid.conf for allowlist)"
+if [ ${#LOCAL_HOSTS[@]} -gt 0 ]; then
+    _host_list="$(printf ', %s' "${LOCAL_HOSTS[@]}")"
+    echo "Allowlist: tracked + ${#LOCAL_HOSTS[@]} local (${_host_list:2})"
+    unset _host_list
+else
+    echo "Allowlist: tracked only"
+fi
 
 if [ -d "$GLOBAL_BASE" ]; then
     echo "Global:   $GLOBAL_BASE"
@@ -356,7 +433,7 @@ if [ -f "$CRED_FILE" ]; then
     DENIED_CRED_KEYS=(
         PATH LD_PRELOAD LD_LIBRARY_PATH IFS BASH_ENV ENV SHELLOPTS BASHOPTS
         HOME HTTP_PROXY HTTPS_PROXY NO_PROXY
-        ENGINE IMAGE_PREFIX CREDENTIALS_DIR PROFILES
+        ENGINE IMAGE_PREFIX CREDENTIALS_DIR LOCAL_ALLOWLIST PROFILES
         MAIN_MEMORY MAIN_CPUS MAIN_LOG_MAX_SIZE MAIN_LOG_MAX_FILE
         PROXY_LOG_MAX_SIZE PROXY_LOG_MAX_FILE
     )
@@ -406,7 +483,44 @@ if [ ${#CRED_NAMES[@]} -gt 0 ]; then
     unset _cred_list
 fi
 
+# Both set after the credentials are exported above, so a stored credential of
+# the same name cannot change them.
 PROXY_NAME="claude-proxy-$$"
+SESSION_NET="claude-net-$$"
+# Set once this launch has created SESSION_NET, so cleanup() never removes a
+# network that was already there under the same name.
+SESSION_NET_CREATED=""
+ALLOWLIST_STAGE=""
+
+# The hosts the proxy refused, with counts, for the operator to review
+# (docs/designs/0175-local-squid-allowlist.md, Decision 5). The names were
+# chosen by whatever ran in the session, so only plain hostnames reach the
+# terminal; the rest are counted. Prints nothing when nothing was refused.
+report_refused_hosts() {
+    # Squid's native format: field 4 is the status, field 7 host:port for a
+    # CONNECT or a URL for plain HTTP, of which only the host is kept.
+    "$ENGINE" logs "$PROXY_NAME" 2> /dev/null | LC_ALL=C awk '
+        $4 ~ /^TCP_DENIED\// {
+            name = tolower($7)
+            if (sub(/^http:\/\//, "", name)) {
+                sub(/[\/?#].*$/, "", name)
+                if (name !~ /:[0-9]+$/) name = name ":80"
+            }
+            if (name ~ /^[a-z0-9.:-]+$/ && length(name) <= 260) count[name]++
+            else malformed++
+        }
+        END {
+            for (name in count) print count[name], name
+            if (malformed) print 0, malformed
+        }' | LC_ALL=C sort -k1,1nr -k2,2 | awk '
+        NR == 1 { print ""; print "Refused by the proxy (review before allowing):" }
+        $1 == 0 { malformed = $2; next }
+        ++shown <= 30 { printf "%5d  %s\n", $1, $2 }
+        END {
+            if (shown > 30) printf "%5s  %d more hosts not shown\n", "", shown - 30
+            if (malformed) printf "%5d  malformed, not shown\n", malformed
+        }'
+}
 
 # Guaranteed teardown regardless of how the script exits (normal completion,
 # main-container failure, or Ctrl+C) — a plain "stop after" line only runs
@@ -416,11 +530,24 @@ PROXY_NAME="claude-proxy-$$"
 cleanup() {
     local exit_code=$?
     if "$ENGINE" ps -a --format '{{.Names}}' | grep -qx "$PROXY_NAME"; then
+        # Before the proxy is removed, since its log goes with it.
+        report_refused_hosts \
+            || echo "Warning: could not read the proxy's log; refused hosts are not reported in full." >&2
         "$ENGINE" stop "$PROXY_NAME" > /dev/null 2>&1 || true
         "$ENGINE" rm "$PROXY_NAME" > /dev/null 2>&1 || true
     fi
+    # After the proxy: a network with a container on it cannot be removed.
+    # Never forced, since Podman's -f would remove those containers too.
+    if [ -n "$SESSION_NET_CREATED" ] \
+        && ! "$ENGINE" network rm "$SESSION_NET" > /dev/null 2>&1; then
+        echo "Warning: could not remove the session network '$SESSION_NET'." >&2
+        echo "Remove it once nothing uses it: $ENGINE network rm $SESSION_NET" >&2
+    fi
     if [ -n "${GLOBAL_STAGE:-}" ]; then
         rm -rf "$GLOBAL_STAGE"
+    fi
+    if [ -n "$ALLOWLIST_STAGE" ]; then
+        rm -f "$ALLOWLIST_STAGE"
     fi
     exit "$exit_code"
 }
@@ -457,8 +584,8 @@ fi
 # --userns=keep-id remaps the main container's baked UID 1000 (claude-agent)
 # onto whatever UID is actually invoking $ENGINE, at run time — only needed
 # (and only supported) under Podman. The Docker path keeps matching the host
-# UID at build time via HOST_UID (see build.sh). The proxy container has no
-# bind mounts, so it never needs this. See docs/designs/0025-podman-migration.md §3.A.
+# UID at build time via HOST_UID (see build.sh). The proxy container's only
+# bind mount is world-readable, so it never needs this. See docs/designs/0025-podman-migration.md §3.A.
 USERNS_ARGS=()
 if [ "$ENGINE" = "podman" ]; then
     USERNS_ARGS=(--userns=keep-id:uid=1000,gid=1000)
@@ -474,23 +601,55 @@ fi
 PROXY_LOG_ARGS=(--log-driver json-file --log-opt "max-size=${PROXY_LOG_MAX_SIZE}" --log-opt "max-file=${PROXY_LOG_MAX_FILE}")
 MAIN_LOG_ARGS=(--log-driver json-file --log-opt "max-size=${MAIN_LOG_MAX_SIZE}" --log-opt "max-file=${MAIN_LOG_MAX_FILE}")
 
+# The local hosts reach the proxy as a read-only copy, so editing the original
+# does not change a running session. Without any, the image's own empty file
+# stays in place. 0644 because the image's proxy user reads it; it holds no
+# secret. The session never gets this mount.
+PROXY_MOUNT_ARGS=()
+if [ ${#LOCAL_HOSTS[@]} -gt 0 ]; then
+    ALLOWLIST_STAGE="$(mktemp "${TMPDIR:-/tmp}/claude-allowlist.XXXXXX")"
+    printf '%s\n' "${LOCAL_HOSTS[@]}" > "$ALLOWLIST_STAGE"
+    chmod 0644 "$ALLOWLIST_STAGE"
+    PROXY_MOUNT_ARGS=(
+        "--mount" "type=bind,source=${ALLOWLIST_STAGE},target=/etc/squid/local-allowlist,readonly${RELABEL_ARG}"
+    )
+fi
+
+# On a routable network, a session reaches any host by ignoring HTTPS_PROXY,
+# and the allowlist binds only clients that honor it (#200). So Internal is
+# read back from the network just created rather than assumed from the flag.
+if ! "$ENGINE" network create --internal --label claude-sandbox=session "$SESSION_NET" > /dev/null; then
+    echo "Error: could not create the session network '$SESSION_NET'." >&2
+    echo "If earlier launches left networks behind, list them with:" >&2
+    echo "  $ENGINE network ls --filter label=claude-sandbox=session" >&2
+    exit 1
+fi
+SESSION_NET_CREATED=1
+if [ "$("$ENGINE" network inspect "$SESSION_NET" --format '{{.Internal}}')" != "true" ]; then
+    echo "Error: network '$SESSION_NET' is not internal, so the session could reach the internet without the proxy." >&2
+    echo "Fail-closed per docs/designs/0200-egress-only-through-the-proxy.md — aborting session." >&2
+    exit 1
+fi
+
 # The proxy starts on claude-egress, its route out, and is then connected to
-# claude-net, where sessions reach it by name. A failed connect leaves a
-# proxy the session cannot reach; it aborts, and cleanup() removes the proxy.
+# the session's network, where the session reaches it by name. A failed
+# connect leaves a proxy the session cannot reach; it aborts, and cleanup()
+# removes the proxy.
 echo "Starting Squid proxy ($PROXY_NAME)..."
 if ! "$ENGINE" run -d \
     --name "$PROXY_NAME" \
     --network claude-egress \
     --cap-drop=ALL \
     --security-opt=no-new-privileges \
+    "${PROXY_MOUNT_ARGS[@]}" \
     "${PROXY_LOG_ARGS[@]}" \
     "$SQUID_IMAGE_NAME" > /dev/null; then
     echo "Error: Squid proxy failed to start." >&2
     echo "Fail-closed per docs/designs/0012-squid-proxy-integration.md §6.3 — aborting session." >&2
     exit 1
 fi
-if ! "$ENGINE" network connect claude-net "$PROXY_NAME" > /dev/null; then
-    echo "Error: could not connect the Squid proxy to claude-net." >&2
+if ! "$ENGINE" network connect "$SESSION_NET" "$PROXY_NAME" > /dev/null; then
+    echo "Error: could not connect the Squid proxy to '$SESSION_NET'." >&2
     echo "Fail-closed per docs/designs/0012-squid-proxy-integration.md §6.3 — aborting session." >&2
     exit 1
 fi
@@ -501,7 +660,7 @@ fi
     --name "claude-$(basename "$PROJECT_DIR")-$(date +%s)" \
     "${MOUNT_ARGS[@]}" \
     "${ENV_ARGS[@]}" \
-    --network claude-net \
+    --network "$SESSION_NET" \
     --env HTTP_PROXY="http://$PROXY_NAME:3128" \
     --env HTTPS_PROXY="http://$PROXY_NAME:3128" \
     --env NO_PROXY="localhost,127.0.0.1" \

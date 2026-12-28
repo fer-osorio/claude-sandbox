@@ -20,7 +20,7 @@
 # check in start.sh succeed and return immediately, with no daemon contacted
 # and nothing actually started. Unlike ENGINE=true, it answers
 # `network inspect --format`, which start.sh reads to refuse a routable
-# claude-net (#200). This exercises the real @name resolution and
+# session network (#200). This exercises the real @name resolution and
 # config.local.sh layering code end to end, still without an engine.
 
 load 'lib/profiles'
@@ -28,6 +28,9 @@ load 'lib/profiles'
 SANDBOX_DIR="$(cd "${BATS_TEST_DIRNAME}/.." && pwd)"
 # Exported: most tests reach start.sh through a nested bash -c.
 export ENGINE_STUB="${SANDBOX_DIR}/tests/fixtures/engine-stub"
+# An operator's own allowlist must not reach these tests. The C-52 group sets
+# its own.
+export LOCAL_ALLOWLIST="${BATS_TEST_DIRNAME}/no-such-allowlist"
 
 teardown() {
     # See tests/test_runtime_posture.bats for why this is a separate
@@ -1178,43 +1181,352 @@ STUB
     [ "$status" -eq 0 ]
 }
 
+# Runs start.sh on the fixture project against the engine stub. Arguments are
+# VAR=value settings for the stub.
+_run_session() {
+    : > "$STUB_LOG"
+    run --separate-stderr env -u GH_TOKEN ENGINE="$ENGINE_STUB" "$@" \
+        CREDENTIALS_DIR="${REG_TMPDIR}/store" bash "${REG_TMPDIR}/start.sh" "${REG_TMPDIR}/proj"
+}
+
 # bats test_tags=fast, hostonly
-@test "C-50: start.sh refuses a routable claude-net or a missing claude-egress before starting anything" {
-    # #200: on a routable claude-net the allowlist binds only clients that
-    # honor HTTPS_PROXY (docs/designs/0200-egress-only-through-the-proxy.md,
-    # decision 2). Each refusal must happen before the first `run`, so no
-    # proxy or session ever starts on the wrong topology.
+@test "C-50: start.sh starts a session only on an internal network of its own, with claude-egress present" {
+    # #200: on a routable network the allowlist binds only clients that honor
+    # HTTPS_PROXY (docs/designs/0200-egress-only-through-the-proxy.md,
+    # decision 2). #175 gives each session its own network
+    # (docs/designs/0175-local-squid-allowlist.md, Decision 4). Each refusal
+    # must happen before the first `run`, so no proxy or session ever starts
+    # on the wrong topology.
     bats_require_minimum_version 1.5.0
     _reg_fixture_dir
     _cred_fixture
     export STUB_LOG="${REG_TMPDIR}/engine.log"
 
-    # claude-net exists but routes: the network Podman and Docker create by default.
-    run --separate-stderr env -u GH_TOKEN ENGINE="$ENGINE_STUB" STUB_INTERNAL=false \
-        CREDENTIALS_DIR="${REG_TMPDIR}/store" bash "${REG_TMPDIR}/start.sh" "${REG_TMPDIR}/proj"
+    # The network just created turns out to route.
+    _run_session STUB_INTERNAL=false
     [ "$status" -ne 0 ]
-    [[ "$stderr" == *"network 'claude-net' is not internal"* ]]
-    [[ "$stderr" == *"network create --internal claude-net"* ]]
+    [[ "$stderr" == *"network 'claude-net-"*"' is not internal"* ]]
     ! grep -q '^run ' "$STUB_LOG" || { echo "a container was started:" >&2; cat "$STUB_LOG" >&2; return 1; }
 
-    # claude-net is internal, claude-egress is missing.
-    : > "$STUB_LOG"
-    run --separate-stderr env -u GH_TOKEN ENGINE="$ENGINE_STUB" STUB_NETWORKS=claude-net \
-        CREDENTIALS_DIR="${REG_TMPDIR}/store" bash "${REG_TMPDIR}/start.sh" "${REG_TMPDIR}/proj"
+    # claude-egress is missing: nothing is created either.
+    _run_session STUB_NETWORKS=
     [ "$status" -ne 0 ]
     [[ "$stderr" == *"network 'claude-egress' does not exist"* ]]
     [[ "$stderr" == *"network create claude-egress"* ]]
-    ! grep -q '^run ' "$STUB_LOG" || { echo "a container was started:" >&2; cat "$STUB_LOG" >&2; return 1; }
+    ! grep -qE '^(run|network create) ' "$STUB_LOG" || { echo "something was started or created:" >&2; cat "$STUB_LOG" >&2; return 1; }
 
-    # Both networks as required: the launch proceeds, the proxy is started
-    # on claude-egress and connected to claude-net before the session starts.
-    : > "$STUB_LOG"
-    run env -u GH_TOKEN ENGINE="$ENGINE_STUB" \
-        CREDENTIALS_DIR="${REG_TMPDIR}/store" bash "${REG_TMPDIR}/start.sh" "${REG_TMPDIR}/proj"
+    # As required: the network is created internal, the proxy starts on
+    # claude-egress and joins the network before the session starts on it,
+    # and the network is removed after the proxy.
+    _run_session
     [ "$status" -eq 0 ]
-    run grep -nE '^(run|network connect)' "$STUB_LOG"
-    [ "${#lines[@]}" -eq 3 ]
-    [[ "${lines[0]}" == *"run -d --name claude-proxy-"*"--network claude-egress"* ]]
-    [[ "${lines[1]}" == *"network connect claude-net claude-proxy-"* ]]
-    [[ "${lines[2]}" == *"run --rm"*"--network claude-net"* ]]
+    local net
+    net="$(sed -n 's/^network create .* \(claude-net-[0-9]*\)$/\1/p' "$STUB_LOG")"
+    [ -n "$net" ]
+    run grep -nE '^(run|rm|network (create|connect|rm)) ' "$STUB_LOG"
+    [ "${#lines[@]}" -eq 6 ]
+    [[ "${lines[0]}" == *"network create --internal --label claude-sandbox=session ${net}" ]]
+    [[ "${lines[1]}" == *"run -d --name claude-proxy-"*"--network claude-egress"* ]]
+    [[ "${lines[2]}" == *"network connect ${net} claude-proxy-"* ]]
+    [[ "${lines[3]}" == *"run --rm"*"--network ${net} "* ]]
+    [[ "${lines[4]}" == *"rm claude-proxy-"* ]]
+    [[ "${lines[5]}" == *"network rm ${net}" ]]
+}
+
+# bats test_tags=fast, hostonly
+@test "C-51: a launch that fails at any step removes what it created, and only that" {
+    bats_require_minimum_version 1.5.0
+    _reg_fixture_dir
+    _cred_fixture
+    export STUB_LOG="${REG_TMPDIR}/engine.log"
+
+    # Creation fails, for example because the name is taken: the network is
+    # not this launch's to remove.
+    _run_session STUB_FAIL='^network create '
+    [ "$status" -ne 0 ]
+    [[ "$stderr" == *"could not create the session network 'claude-net-"* ]]
+    ! grep -qE '^(run|network rm) ' "$STUB_LOG" || { cat "$STUB_LOG" >&2; return 1; }
+
+    # The network routes: removed, with no proxy to remove.
+    _run_session STUB_INTERNAL=false
+    [ "$status" -ne 0 ]
+    grep -q '^network rm claude-net-' "$STUB_LOG"
+
+    # The proxy does not start, or does not join the network: no session.
+    local step
+    for step in '^run -d ' '^network connect '; do
+        _run_session STUB_FAIL="$step"
+        [ "$status" -ne 0 ]
+        ! grep -q '^run --rm ' "$STUB_LOG" || { echo "session started after '$step' failed" >&2; return 1; }
+        grep -q '^network rm claude-net-' "$STUB_LOG" || { echo "network left after '$step' failed" >&2; return 1; }
+    done
+    # The last of those had a proxy running.
+    grep -q '^rm claude-proxy-' "$STUB_LOG"
+
+    # The session itself fails: its exit status is kept, and both go.
+    _run_session STUB_FAIL='^run --rm '
+    [ "$status" -eq 125 ]
+    grep -q '^rm claude-proxy-' "$STUB_LOG"
+    grep -q '^network rm claude-net-' "$STUB_LOG"
+
+    # A network that cannot be removed is reported, with the command, and
+    # does not change a successful session's status.
+    _run_session STUB_FAIL='^network rm '
+    [ "$status" -eq 0 ]
+    [[ "$stderr" == *"network rm claude-net-"* ]]
+}
+
+# --- Local allowlist (docs/designs/0175-local-squid-allowlist.md, Decisions 1
+# to 3 and 5). What the proxy is given is read through engine-stub, which
+# keeps a copy of the mounted file.
+
+_allowlist_fixture() {
+    bats_require_minimum_version 1.5.0
+    _reg_fixture_dir
+    _cred_fixture
+    export STUB_LOG="${REG_TMPDIR}/engine.log"
+    mkdir -p "${REG_TMPDIR}/etc" "${REG_TMPDIR}/stage"
+    LIST="${REG_TMPDIR}/etc/allowlist"
+}
+
+# Starts a session with $LIST as the local file. Staged copies go to a
+# directory of their own, so a leftover is visible.
+_allowlist_session() {
+    rm -f "${STUB_LOG}.allowlist"
+    _run_session LOCAL_ALLOWLIST="$LIST" TMPDIR="${REG_TMPDIR}/stage" "$@"
+}
+
+# The launch stopped before anything was created or started.
+_nothing_started() {
+    ! grep -qE '^(run|network create) ' "$STUB_LOG" || {
+        echo "something was started or created:" >&2
+        cat "$STUB_LOG" >&2
+        return 1
+    }
+}
+
+# bats test_tags=fast, hostonly
+@test "C-52: a project gets its own and the [*] hosts, staged read-only for the proxy alone" {
+    _allowlist_fixture
+    mkdir -p "${REG_TMPDIR}/proj/sub" "${REG_TMPDIR}/proj-b"
+    ln -s "${REG_TMPDIR}/proj" "${REG_TMPDIR}/link"
+    # Paths are resolved, so the symlinked section is this project's. Its
+    # parent, its child and a name it is a prefix of are not. One line ends in
+    # CR and the last has no newline, as an editor may leave them.
+    {
+        printf '# comment, \351 in Latin-1\n\n[%s]   # this project\n' "${REG_TMPDIR}/proj"
+        printf 'www.example.org   # why\n  a-1.example.org\r\n'
+        printf '[%s]\nparent.example.org\n' "${REG_TMPDIR}"
+        printf '[%s]\nchild.example.org\n' "${REG_TMPDIR}/proj/sub"
+        printf '[%s]\nother.example.org\n' "${REG_TMPDIR}/proj-b"
+        printf '[/no/such/project]\nmissing.example.org\n'
+        printf '[*]\nmirror.example.org\nwww.example.org\n'
+        printf '[%s/]\nlinked.example.org' "${REG_TMPDIR}/link"
+    } > "$LIST"
+
+    _allowlist_session
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"Allowlist: tracked + 4 local (a-1.example.org, linked.example.org, mirror.example.org, www.example.org)"* ]]
+    [ "$(cat "${STUB_LOG}.allowlist")" = "a-1.example.org
+linked.example.org
+mirror.example.org
+www.example.org" ]
+    # Read by the image's unprivileged proxy user.
+    [ "$(stat -c %a "${STUB_LOG}.allowlist")" = 644 ]
+
+    # Mounted read-only in the proxy, and nowhere else.
+    run grep -c 'local-allowlist' "$STUB_LOG"
+    [ "$output" -eq 1 ]
+    grep -qE '^run -d .*target=/etc/squid/local-allowlist,readonly' "$STUB_LOG"
+    # The staged copy does not outlive the session.
+    [ -z "$(ls -A "${REG_TMPDIR}/stage")" ]
+}
+
+# bats test_tags=fast, hostonly
+@test "C-53: any invalid line, in any section, aborts the launch and is named" {
+    _allowlist_fixture
+    local bad
+    # Under another project's section: the file is validated whole.
+    for bad in '*.example.org' '.example.org' 'example.org.' 'Example.org' \
+               'localhost' '192.0.2.10' '2001:db8::1' 'example.org:8443' \
+               'https://example.org' 'example.org/path' 'a.org b.org' \
+               '-a.example.org' 'a-.example.org' 'a..example.org' \
+               'a_b.example.org' 'exämple.org' 'http_access allow all' \
+               '"/etc/passwd"' '[relative/path]' '[~/proj]' '[]' '[/unclosed' \
+               "$(printf 'a%.0s' {1..64}).org"; do
+        printf '[/some/other/project]\nok.example.org\n%s\n' "$bad" > "$LIST"
+        _allowlist_session
+        [ "$status" -ne 0 ] || { echo "accepted: ${bad}" >&2; return 1; }
+        [[ "$stderr" == *"line 3 of ${LIST}"* ]] || { echo "line not named for: ${bad}" >&2; echo "$stderr" >&2; return 1; }
+        _nothing_started
+    done
+
+    # A host before any section belongs to no project.
+    printf 'ok.example.org\n' > "$LIST"
+    _allowlist_session
+    [ "$status" -ne 0 ]
+    [[ "$stderr" == *"line 1 of ${LIST}"* ]]
+    _nothing_started
+
+    # Control characters in a bad line do not reach the terminal.
+    printf '[*]\nbad\033[2Jhost\n' > "$LIST"
+    _allowlist_session
+    [ "$status" -ne 0 ]
+    [[ "$stderr" != *$'\033'* ]]
+
+    # Without the bad line, the same file starts a session.
+    printf '[/some/other/project]\nok.example.org\n' > "$LIST"
+    _allowlist_session
+    [ "$status" -eq 0 ]
+}
+
+# bats test_tags=fast, hostonly
+@test "C-54: the local file may be absent, but not inside the project or unreadable" {
+    _allowlist_fixture
+
+    # Absent: a session with the tracked list, and no mount.
+    _allowlist_session
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"Allowlist: tracked only"* ]]
+    ! grep -q 'local-allowlist' "$STUB_LOG" || { cat "$STUB_LOG" >&2; return 1; }
+
+    # Present, with nothing for this project: the same.
+    printf '[/some/other/project]\nok.example.org\n' > "$LIST"
+    _allowlist_session
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"Allowlist: tracked only"* ]]
+    ! grep -q 'local-allowlist' "$STUB_LOG" || { cat "$STUB_LOG" >&2; return 1; }
+
+    # Inside the project, where the session could rewrite it for its next
+    # launch: refused, directly and through a symlink.
+    printf '[*]\nok.example.org\n' > "${REG_TMPDIR}/proj/allowlist"
+    rm "$LIST"
+    ln -s "${REG_TMPDIR}/proj/allowlist" "$LIST"
+    local where
+    for where in "${REG_TMPDIR}/proj/allowlist" "$LIST"; do
+        _allowlist_session LOCAL_ALLOWLIST="$where"
+        [ "$status" -ne 0 ]
+        [[ "$stderr" == *"is inside the project directory"* ]]
+        _nothing_started
+    done
+
+    # Something there that is not a readable file is a mistake, not absence.
+    rm "$LIST"
+    ln -s "${REG_TMPDIR}/nowhere" "$LIST"
+    for where in "$LIST" "${REG_TMPDIR}/etc"; do
+        _allowlist_session LOCAL_ALLOWLIST="$where"
+        [ "$status" -ne 0 ]
+        [[ "$stderr" == *"is not a readable file"* ]]
+        _nothing_started
+    done
+}
+
+# bats test_tags=fast, hostonly
+@test "C-55: the local file defaults to XDG_CONFIG_HOME, then ~/.config; LOCAL_ALLOWLIST replaces it" {
+    _allowlist_fixture
+    mkdir -p "${REG_TMPDIR}/home/.config/claude-sandbox" "${REG_TMPDIR}/xdg/claude-sandbox"
+    printf '[*]\nhome.example.org\n' > "${REG_TMPDIR}/home/.config/claude-sandbox/allowlist"
+    printf '[*]\nxdg.example.org\n' > "${REG_TMPDIR}/xdg/claude-sandbox/allowlist"
+    printf '[*]\nset.example.org\n' > "$LIST"
+
+    # An empty LOCAL_ALLOWLIST counts as unset, like the other settings.
+    _run_session LOCAL_ALLOWLIST= XDG_CONFIG_HOME= HOME="${REG_TMPDIR}/home"
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"1 local (home.example.org)"* ]]
+    _run_session LOCAL_ALLOWLIST= XDG_CONFIG_HOME="${REG_TMPDIR}/xdg" HOME="${REG_TMPDIR}/home"
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"1 local (xdg.example.org)"* ]]
+    _run_session LOCAL_ALLOWLIST="$LIST" XDG_CONFIG_HOME="${REG_TMPDIR}/xdg" HOME="${REG_TMPDIR}/home"
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"1 local (set.example.org)"* ]]
+
+    # A stored credential of that name is refused rather than exported.
+    _cred_file_for "${REG_TMPDIR}/proj"
+    _stub_age 'echo "LOCAL_ALLOWLIST=/tmp/x"'
+    _allowlist_session PATH="${REG_TMPDIR}/bin:${PATH}"
+    [ "$status" -ne 0 ]
+    [[ "$stderr" == *"stored credential 'LOCAL_ALLOWLIST' changes how start.sh itself runs"* ]]
+    _nothing_started
+}
+
+# --- Report of refused hosts (docs/designs/0175-local-squid-allowlist.md,
+# Decision 5). Log lines have the shape S-2 and S-20 see from a real proxy.
+
+# One access log line: status, method, target.
+_proxy_line() {
+    printf '1766600000.123      0 10.89.0.5 %s 3900 %s %s - HIER_NONE/- text/html\n' "$@"
+}
+
+# bats test_tags=fast, hostonly
+@test "C-56: the exit report counts refused hosts, and prints only names that are safe to print" {
+    _allowlist_fixture
+    export STUB_PROXY_LOG="${REG_TMPDIR}/proxy.log"
+    local i
+    {
+        _proxy_line TCP_DENIED/403 CONNECT docs.example.org:443
+        for i in 1 2; do _proxy_line TCP_DENIED/403 CONNECT help.example.com:443; done
+        _proxy_line TCP_DENIED/403 CONNECT HELP.example.com:443
+        # Plain HTTP logs a URL; its path may say more than the host.
+        _proxy_line TCP_DENIED/403 GET 'http://plain.example.org/private/path?q=1'
+        _proxy_line TCP_DENIED/403 GET http://plain.example.org:8080/
+        # Allowed, or never decided: not refusals.
+        _proxy_line TCP_TUNNEL/200 CONNECT allowed.example.org:443
+        _proxy_line NONE_NONE/500 CONNECT undecided.example.org:443
+        # Names chosen to act on the terminal, or that are not names.
+        _proxy_line TCP_DENIED/403 CONNECT $'evil\033[2J.example.org:443'
+        _proxy_line TCP_DENIED/403 CONNECT $'evil\302\233.example.org:443'
+        _proxy_line TCP_DENIED/403 CONNECT "$(printf 'a%.0s' {1..300}).org:443"
+        # Squid's own messages share the stream.
+        echo 'WARNING: TCP_DENIED/403 is not a field here'
+    } > "$STUB_PROXY_LOG"
+
+    _allowlist_session
+    [ "$status" -eq 0 ]
+    local report
+    report="$(sed -n '/^Refused by the proxy/,$p' <<< "$output")"
+    [ "$report" = "Refused by the proxy (review before allowing):
+    3  help.example.com:443
+    1  docs.example.org:443
+    1  plain.example.org:80
+    1  plain.example.org:8080
+    3  malformed, not shown" ] || { echo "$report" >&2; return 1; }
+
+    # At most 30 names, most refused first, and the rest counted.
+    {
+        for i in {1..35}; do _proxy_line TCP_DENIED/403 CONNECT "host${i}.example.org:443"; done
+        _proxy_line TCP_DENIED/403 CONNECT host35.example.org:443
+    } > "$STUB_PROXY_LOG"
+    _allowlist_session
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"(review before allowing):
+    2  host35.example.org:443"* ]]
+    [ "$(grep -c 'host[0-9]*\.example\.org' <<< "$output")" -eq 30 ]
+    [[ "$output" == *"5 more hosts not shown"* ]]
+}
+
+# bats test_tags=fast, hostonly
+@test "C-57: the report never changes how the session ends, and says when it could not be made" {
+    _allowlist_fixture
+    export STUB_PROXY_LOG="${REG_TMPDIR}/proxy.log"
+
+    # Nothing refused: no report, no warning.
+    _proxy_line TCP_TUNNEL/200 CONNECT allowed.example.org:443 > "$STUB_PROXY_LOG"
+    _allowlist_session
+    [ "$status" -eq 0 ]
+    [[ "$output" != *"Refused by the proxy"* ]]
+    [ -z "$stderr" ]
+
+    # The log cannot be read: a warning, and the cleanup still happens.
+    _allowlist_session STUB_FAIL='^logs '
+    [ "$status" -eq 0 ]
+    [[ "$stderr" == *"could not read the proxy's log"* ]]
+    grep -q '^rm claude-proxy-' "$STUB_LOG"
+    grep -q '^network rm claude-net-' "$STUB_LOG"
+
+    # A session that fails is still reported on, and keeps its status.
+    _proxy_line TCP_DENIED/403 CONNECT docs.example.org:443 > "$STUB_PROXY_LOG"
+    _allowlist_session STUB_FAIL='^run --rm '
+    [ "$status" -eq 125 ]
+    [[ "$output" == *"1  docs.example.org:443"* ]]
+    grep -q '^network rm claude-net-' "$STUB_LOG"
 }

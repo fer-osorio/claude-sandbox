@@ -23,8 +23,8 @@ attempted to contact during a session and whether it succeeded.
 
 ### Scope
 
-This guide covers running Squid as a companion container on the `claude-net`
-and `claude-egress` networks alongside the Claude Code sandbox images defined in
+This guide covers running Squid as a companion container on each
+session's internal network and on `claude-egress`, alongside the Claude Code sandbox images defined in
 `build.sh`. It does not cover transparent proxying, TLS inspection, or
 authentication between the Claude container and the proxy — none of which
 are needed for this use case.
@@ -83,11 +83,11 @@ For a cryptographer who values auditability and wants a clear record of every ou
 
 ## Part 2 — Architecture of the Setup
 
-You will run Squid as a **companion container** on two networks. Claude Code's container is on `claude-net` only, which is internal: it has no route out. Squid is on `claude-net` and on `claude-egress`, a plain bridge, so it is the only member of both and the only way out. `HTTPS_PROXY` tells cooperative clients where the proxy is; the network is what stops the others (#200).
+You will run Squid as a **companion container** on two networks. Claude Code's container is on a network of its own, `claude-net-<pid>`, which is internal: it has no route out. Squid is on that network and on `claude-egress`, a plain bridge, so it is the only member of both and the only way out. Each session has its own pair, so no session reaches another's proxy (#175). `HTTPS_PROXY` tells cooperative clients where the proxy is; the network is what stops the others (#200).
 
 ```mermaid
 flowchart LR
-    subgraph net["claude-net (internal, no route)"]
+    subgraph net["claude-net-PID (internal, no route)"]
         s["claude-base / crypto / rust<br/>HTTPS_PROXY=proxy:3128"]
         p["Squid, port 3128<br/>allowlist, access log"]
     end
@@ -100,7 +100,7 @@ flowchart LR
     p2 --> i
 ```
 
-`start.sh` starts Squid on `claude-egress`, connects it to `claude-net`, then starts the session on `claude-net`. It refuses to start on a `claude-net` that is not internal. See `docs/designs/0200-egress-only-through-the-proxy.md`.
+`start.sh` creates `claude-net-<pid>`, starts Squid on `claude-egress`, connects it to `claude-net-<pid>`, then starts the session there. It aborts if the network it created is not internal, and removes it on exit. See `docs/designs/0200-egress-only-through-the-proxy.md` and `docs/designs/0175-local-squid-allowlist.md`, Decision 4.
 
 Port `3128` is Squid's default and conventional port — it has been since the 1990s.
 
@@ -238,8 +238,11 @@ implementation.
   container's name on the same network without any IP configuration.
   `NO_PROXY` excludes localhost so intra-container loopback traffic isn't
   routed through the proxy.
-- A `trap ... EXIT` guarantees the proxy container is stopped and removed
-  regardless of how the script exits — normal completion, a failure in the
+- A project's own hosts, from the local allowlist (Part 5), are mounted
+  read-only in the proxy container at `/etc/squid/local-allowlist`.
+- On exit, the hosts the proxy refused are read from its log and listed.
+- A `trap ... EXIT` guarantees the proxy container and the session's network
+  are removed regardless of how the script exits — normal completion, a failure in the
   main container, or an interrupt — not just the clean-exit path.
 
 See `docs/designs/0012-squid-proxy-integration.md` for the full design and the
@@ -252,24 +255,25 @@ STRIDE analysis behind these decisions.
 Before trusting this in a real session, verify it works as expected:
 
 ```bash
-# Start the proxy manually, on its route out, then on the session network
+# Start the proxy manually, on its route out, then on an internal network
+docker network create --internal test-net
 docker run -d --name test-proxy --network claude-egress claude-squid
-docker network connect claude-net test-proxy
+docker network connect test-net test-proxy
 
 # Test 1: allowed domain — should succeed
-docker run --rm --network claude-net \
+docker run --rm --network test-net \
   --env HTTPS_PROXY="http://test-proxy:3128" \
   curlimages/curl:latest \
   curl -sv https://api.anthropic.com
 
 # Test 2: blocked domain — should fail with "Access Denied"
-docker run --rm --network claude-net \
+docker run --rm --network test-net \
   --env HTTPS_PROXY="http://test-proxy:3128" \
   curlimages/curl:latest \
   curl -sv https://example.com
 
 # Test 3: around the proxy — should fail with no route (curl exit 7 or 28)
-docker run --rm --network claude-net \
+docker run --rm --network test-net \
   curlimages/curl:latest \
   curl -sSk --noproxy '*' -m 10 https://1.1.1.1/
 
@@ -277,10 +281,10 @@ docker run --rm --network claude-net \
 docker logs test-proxy
 
 # Clean up
-docker stop test-proxy && docker rm test-proxy
+docker stop test-proxy && docker rm test-proxy && docker network rm test-net
 ```
 
-In Test 1 you should see the connection proceed. In Test 2 you should see a `403 Access Denied` or a connection refusal. In Test 3 the connection fails without reaching the proxy, and leaves no log line; if it succeeds, `claude-net` is not internal. The `docker logs test-proxy` output is your audit log — one line per attempted connection, showing the destination, the time, and whether it was permitted.
+In Test 1 you should see the connection proceed. In Test 2 you should see a `403 Access Denied` or a connection refusal. In Test 3 the connection fails without reaching the proxy, and leaves no log line; if it succeeds, `test-net` is not internal. The `docker logs test-proxy` output is your audit log — one line per attempted connection, showing the destination, the time, and whether it was permitted.
 
 ---
 
@@ -309,7 +313,9 @@ Any `TCP_TUNNEL` or `TCP_MISS` to a domain you did not intentionally allow is a 
 
 ## Part 5 — Maintenance
 
-**Adding an allowed domain** for a specific project: edit `squid.conf`, add a line to the `acl allowed_domains` block, and rebuild the Squid image. No manual restart step is needed — the proxy container is ephemeral and recreated fresh on every `start.sh` invocation (see Part 3, Step 4), so the next session picks up the rebuild automatically. The Claude Code containers do not need to be rebuilt.
+**Adding an allowed domain for one project**: add it to the local allowlist, `~/.config/claude-sandbox/allowlist` on the host, under a section with the project's path. No rebuild is needed. `squid.conf` reads the project's hosts from `/etc/squid/local-allowlist`, which the image carries empty, and allows them over `CONNECT` to port 443 only. See the user guide, "Allowing more hosts", and `docs/designs/0175-local-squid-allowlist.md`.
+
+**Adding an allowed domain for every project**: edit `squid.conf`, add a line to the `acl allowed_domains` block, and rebuild the Squid image. No manual restart step is needed — the proxy container is ephemeral and recreated fresh on every `start.sh` invocation (see Part 3, Step 4), so the next session picks up the rebuild automatically. The Claude Code containers do not need to be rebuilt.
 
 ```bash
 docker build -t claude-squid ~/.claude-sandbox/squid/
@@ -320,8 +326,6 @@ docker build -t claude-squid ~/.claude-sandbox/squid/
 ```bash
 docker build --no-cache -t claude-squid ~/.claude-sandbox/squid/
 ```
-
-**Per-project allowlists**: if different projects need different allowed domains, maintain multiple `squid.conf` variants (e.g., `squid-crypto.conf`, `squid-web.conf`) and select the right one at launch time. This gives you per-project network policies without per-project networks. The image hierarchy in `build.sh` already separates projects by domain — the Squid allowlist is the corresponding network-layer separation.
 
 ---
 
@@ -371,3 +375,4 @@ should name the file rather than the number alone.
 | 8 | Access Log Format Corrected from `combined` to `squid` |
 | 9 | `platform.claude.com` Added to the Core Tier Allowlist |
 | 10 | Proxy Made the Only Route Out |
+| 11 | Local Allowlist and One Network per Session |

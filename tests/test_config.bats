@@ -1448,3 +1448,85 @@ www.example.org" ]
     [[ "$stderr" == *"stored credential 'LOCAL_ALLOWLIST' changes how start.sh itself runs"* ]]
     _nothing_started
 }
+
+# --- Report of refused hosts (docs/designs/0175-local-squid-allowlist.md,
+# Decision 5). Log lines have the shape S-2 and S-20 see from a real proxy.
+
+# One access log line: status, method, target.
+_proxy_line() {
+    printf '1766600000.123      0 10.89.0.5 %s 3900 %s %s - HIER_NONE/- text/html\n' "$@"
+}
+
+# bats test_tags=fast, hostonly
+@test "C-56: the exit report counts refused hosts, and prints only names that are safe to print" {
+    _allowlist_fixture
+    export STUB_PROXY_LOG="${REG_TMPDIR}/proxy.log"
+    local i
+    {
+        _proxy_line TCP_DENIED/403 CONNECT docs.example.org:443
+        for i in 1 2; do _proxy_line TCP_DENIED/403 CONNECT help.example.com:443; done
+        _proxy_line TCP_DENIED/403 CONNECT HELP.example.com:443
+        # Plain HTTP logs a URL; its path may say more than the host.
+        _proxy_line TCP_DENIED/403 GET 'http://plain.example.org/private/path?q=1'
+        _proxy_line TCP_DENIED/403 GET http://plain.example.org:8080/
+        # Allowed, or never decided: not refusals.
+        _proxy_line TCP_TUNNEL/200 CONNECT allowed.example.org:443
+        _proxy_line NONE_NONE/500 CONNECT undecided.example.org:443
+        # Names chosen to act on the terminal, or that are not names.
+        _proxy_line TCP_DENIED/403 CONNECT $'evil\033[2J.example.org:443'
+        _proxy_line TCP_DENIED/403 CONNECT $'evil\302\233.example.org:443'
+        _proxy_line TCP_DENIED/403 CONNECT "$(printf 'a%.0s' {1..300}).org:443"
+        # Squid's own messages share the stream.
+        echo 'WARNING: TCP_DENIED/403 is not a field here'
+    } > "$STUB_PROXY_LOG"
+
+    _allowlist_session
+    [ "$status" -eq 0 ]
+    local report
+    report="$(sed -n '/^Refused by the proxy/,$p' <<< "$output")"
+    [ "$report" = "Refused by the proxy (review before allowing):
+    3  help.example.com:443
+    1  docs.example.org:443
+    1  plain.example.org:80
+    1  plain.example.org:8080
+    3  malformed, not shown" ] || { echo "$report" >&2; return 1; }
+
+    # At most 30 names, most refused first, and the rest counted.
+    {
+        for i in {1..35}; do _proxy_line TCP_DENIED/403 CONNECT "host${i}.example.org:443"; done
+        _proxy_line TCP_DENIED/403 CONNECT host35.example.org:443
+    } > "$STUB_PROXY_LOG"
+    _allowlist_session
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"(review before allowing):
+    2  host35.example.org:443"* ]]
+    [ "$(grep -c 'host[0-9]*\.example\.org' <<< "$output")" -eq 30 ]
+    [[ "$output" == *"5 more hosts not shown"* ]]
+}
+
+# bats test_tags=fast, hostonly
+@test "C-57: the report never changes how the session ends, and says when it could not be made" {
+    _allowlist_fixture
+    export STUB_PROXY_LOG="${REG_TMPDIR}/proxy.log"
+
+    # Nothing refused: no report, no warning.
+    _proxy_line TCP_TUNNEL/200 CONNECT allowed.example.org:443 > "$STUB_PROXY_LOG"
+    _allowlist_session
+    [ "$status" -eq 0 ]
+    [[ "$output" != *"Refused by the proxy"* ]]
+    [ -z "$stderr" ]
+
+    # The log cannot be read: a warning, and the cleanup still happens.
+    _allowlist_session STUB_FAIL='^logs '
+    [ "$status" -eq 0 ]
+    [[ "$stderr" == *"could not read the proxy's log"* ]]
+    grep -q '^rm claude-proxy-' "$STUB_LOG"
+    grep -q '^network rm claude-net-' "$STUB_LOG"
+
+    # A session that fails is still reported on, and keeps its status.
+    _proxy_line TCP_DENIED/403 CONNECT docs.example.org:443 > "$STUB_PROXY_LOG"
+    _allowlist_session STUB_FAIL='^run --rm '
+    [ "$status" -eq 125 ]
+    [[ "$output" == *"1  docs.example.org:443"* ]]
+    grep -q '^network rm claude-net-' "$STUB_LOG"
+}

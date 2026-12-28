@@ -10,6 +10,9 @@
 #   ps
 #       Prints the name of each container STUB_LOG shows started detached,
 #       so start.sh's cleanup() finds the proxy it has to remove.
+#   logs
+#       Prints the file STUB_PROXY_LOG names, if set. Fails once STUB_LOG
+#       shows a container removed, as its log goes with it.
 #   run, with a mount at /etc/squid/local-allowlist
 #       Copies the mounted file, mode kept, to STUB_LOG.allowlist, since
 #       start.sh removes its own copy on exit.
@@ -57,6 +60,14 @@ fi
 
 if [ "${1:-}" = ps ] && [ -f "${STUB_LOG:-}" ]; then
     sed -n 's/^run -d --name \([^ ]*\) .*/\1/p' "$STUB_LOG"
+fi
+
+if [ "${1:-}" = logs ]; then
+    if [ -f "${STUB_LOG:-}" ] && grep -q '^rm ' "$STUB_LOG"; then
+        echo "Error: no such container" >&2
+        exit 125
+    fi
+    [ -z "${STUB_PROXY_LOG:-}" ] || cat "$STUB_PROXY_LOG"
 fi
 
 exit 0

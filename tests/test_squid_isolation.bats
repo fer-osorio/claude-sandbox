@@ -458,7 +458,8 @@ proxy_request() {
 @test "S-2: request to a blocked domain is refused (TCP_DENIED/403)" {
     _s_require_answered example.com
     run proxy_logs
-    [[ "$output" == *"TCP_DENIED"* ]] || [[ "$output" == *"/403"* ]]
+    # The field order start.sh's exit report reads (#175, Decision 5).
+    [[ "$output" =~ TCP_DENIED/403[[:space:]]+[0-9]+[[:space:]]+CONNECT[[:space:]]+example\.com:443 ]]
 }
 
 # bats test_tags=slow
@@ -765,4 +766,13 @@ _s_address() {
     got="$(engine_exec "$other_client" curl -sS -m 10 -o /dev/null -w '%{http_code}' \
         --proxy "http://${other_proxy}:3128" http://docs.rs/ 2> /dev/null)" || true
     [ "$got" = 403 ] || { echo "local host over plain HTTP: '${got}', expected 403" >&2; return 1; }
+
+    # Logged as a URL, the other form start.sh's exit report reads.
+    local waited=0
+    until engine_logs "$other_proxy" 2>&1 \
+        | grep -qE 'TCP_DENIED/403[[:space:]]+[0-9]+[[:space:]]+GET[[:space:]]+http://docs\.rs/'; do
+        [ "$waited" -lt "$_S_LOG_SETTLE" ] || { echo "no TCP_DENIED/403 GET line for docs.rs" >&2; return 1; }
+        sleep 1
+        waited=$((waited + 1))
+    done
 }

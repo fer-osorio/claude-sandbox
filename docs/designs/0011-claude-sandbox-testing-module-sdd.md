@@ -226,7 +226,7 @@ gate. Its ID is unchanged.
 | ID | Test | Assertion |
 |---|---|---|
 | S-1 | Allowed domain succeeds | Request to an allowlisted domain from a sibling container routed through the test proxy returns `TCP_TUNNEL/200` in the access log |
-| S-2 | Blocked domain refused | Request to a non-allowlisted domain returns `TCP_DENIED/403` or connection refusal — the higher-value direction; a misconfiguration that accidentally allows everything is otherwise silent |
+| S-2 | Blocked domain refused | Request to a non-allowlisted domain is logged as `TCP_DENIED/403` for that host, in the field order `start.sh`'s exit report reads — the higher-value direction; a misconfiguration that accidentally allows everything is otherwise silent |
 | S-3 | Access log completeness | Every attempted connection in this group produces exactly one parseable log line (Repudiation control, directly testable) — `setup_file()` issues all requests once into a shared log, so the count covers S-1 through S-6, not only the first two |
 | S-4 | `docs.anthropic.com` reachable | Reference-tier allowlist addition from issue #32 resolves and tunnels |
 | S-5 | `code.claude.com` reachable | Reference-tier allowlist addition from issue #32 resolves and tunnels |
@@ -336,6 +336,8 @@ operator's real `config.local.sh`.
 | C-53 | Invalid allowlist line refused | Each invalid form, in a section for another project, aborts before anything is created and names the line. Control characters in it do not reach the terminal (#175) |
 | C-54 | Allowlist file absent, misplaced or unreadable | Absent, or with nothing for the project: a session with the tracked list only and no mount. Inside the project, directly or through a symlink, or not a readable file: refused (#175) |
 | C-55 | Allowlist location | `LOCAL_ALLOWLIST`, else `XDG_CONFIG_HOME`, else `~/.config`, never merged. A stored credential named `LOCAL_ALLOWLIST` is refused (#175) |
+| C-56 | Refused hosts reported at exit | Counts per host, most refused first, at most 30, the rest counted. A plain HTTP URL is cut to its host. A name with other characters, or too long, is counted as malformed and not printed (#175) |
+| C-57 | The report changes nothing else | No output when nothing was refused, a warning when the log cannot be read, and in every case the session's exit status and the cleanup are kept (#175) |
 
 ### 4.7 Group 7 — Documentation Integrity
 

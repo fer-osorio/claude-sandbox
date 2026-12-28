@@ -492,6 +492,36 @@ SESSION_NET="claude-net-$$"
 SESSION_NET_CREATED=""
 ALLOWLIST_STAGE=""
 
+# The hosts the proxy refused, with counts, for the operator to review
+# (docs/designs/0175-local-squid-allowlist.md, Decision 5). The names were
+# chosen by whatever ran in the session, so only plain hostnames reach the
+# terminal; the rest are counted. Prints nothing when nothing was refused.
+report_refused_hosts() {
+    # Squid's native format: field 4 is the status, field 7 host:port for a
+    # CONNECT or a URL for plain HTTP, of which only the host is kept.
+    "$ENGINE" logs "$PROXY_NAME" 2> /dev/null | LC_ALL=C awk '
+        $4 ~ /^TCP_DENIED\// {
+            name = tolower($7)
+            if (sub(/^http:\/\//, "", name)) {
+                sub(/[\/?#].*$/, "", name)
+                if (name !~ /:[0-9]+$/) name = name ":80"
+            }
+            if (name ~ /^[a-z0-9.:-]+$/ && length(name) <= 260) count[name]++
+            else malformed++
+        }
+        END {
+            for (name in count) print count[name], name
+            if (malformed) print 0, malformed
+        }' | LC_ALL=C sort -k1,1nr -k2,2 | awk '
+        NR == 1 { print ""; print "Refused by the proxy (review before allowing):" }
+        $1 == 0 { malformed = $2; next }
+        ++shown <= 30 { printf "%5d  %s\n", $1, $2 }
+        END {
+            if (shown > 30) printf "%5s  %d more hosts not shown\n", "", shown - 30
+            if (malformed) printf "%5d  malformed, not shown\n", malformed
+        }'
+}
+
 # Guaranteed teardown regardless of how the script exits (normal completion,
 # main-container failure, or Ctrl+C) — a plain "stop after" line only runs
 # on the clean-exit path and would leak the proxy container otherwise.
@@ -500,6 +530,9 @@ ALLOWLIST_STAGE=""
 cleanup() {
     local exit_code=$?
     if "$ENGINE" ps -a --format '{{.Names}}' | grep -qx "$PROXY_NAME"; then
+        # Before the proxy is removed, since its log goes with it.
+        report_refused_hosts \
+            || echo "Warning: could not read the proxy's log; refused hosts are not reported in full." >&2
         "$ENGINE" stop "$PROXY_NAME" > /dev/null 2>&1 || true
         "$ENGINE" rm "$PROXY_NAME" > /dev/null 2>&1 || true
     fi

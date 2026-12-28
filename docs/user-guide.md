@@ -52,7 +52,7 @@ Each session is a fresh, ephemeral container: your project directory is
 bind-mounted, the container runs non-root with capabilities dropped and
 outbound network restricted to an allowlist (the Anthropic API, package
 registries, GitHub, and a set of documentation sites; the list is
-`squid/squid.conf`), and the container is removed when the session ends. Nothing
+`squid/squid.conf`, and [a project can have more](#allowing-more-hosts)), and the container is removed when the session ends. Nothing
 in the container's own filesystem persists to the next session — only your
 project directory does. See
 [`docs/claude-code-security-plan.md`](claude-code-security-plan.md) for the
@@ -156,6 +156,51 @@ stops instead of starting without them if the file fails to decrypt, if
 inside the project directory, where the session could read it
 ([0129 §`start.sh` integration](designs/0129-encrypted-credential-store.md#startsh-integration)).
 
+## Allowing more hosts
+
+A request to a host that is not on the allowlist is refused. When a session
+ends, `start.sh` lists what was refused:
+
+```
+Refused by the proxy (review before allowing):
+    3  help.example.com:443
+    1  docs.example.org:443
+```
+
+A refusal may be the control working: a page the session read can have told
+it to contact that host. Whether the project needs the host is the question
+to answer first.
+
+If it does, add it to the local allowlist on the host,
+`~/.config/claude-sandbox/allowlist`, one file for all projects on the
+machine:
+
+```
+# Hosts for one project, by its absolute path
+[/home/me/projects/report]
+docs.example.org          # why it is needed
+
+# Hosts for every project on this machine
+[*]
+mirror.example.com
+```
+
+- It takes effect at the next launch, with no rebuild. The banner's
+  `Allowlist:` line names the local hosts in force.
+- A host is an exact lowercase name, reachable over HTTPS on port 443 only.
+  Wildcards, addresses, ports and URLs are refused, and any invalid line
+  stops every launch until it is fixed.
+- A section applies to that exact directory, not to the ones below it.
+- `LOCAL_ALLOWLIST` names another file to use instead.
+- The file cannot be inside the project directory, where the session could
+  edit it and widen its own next launch.
+- Every host added is also a place data can be sent, and Squid cannot see
+  what is sent. Prefer documentation sites to ones that accept uploads.
+
+A host that most users would need belongs in `squid/squid.conf` instead,
+through a reviewed change. The reasons for all of this are in
+[`designs/0175-local-squid-allowlist.md`](designs/0175-local-squid-allowlist.md).
+
 ## The global instruction layer
 
 Every session gets `global-claude/CLAUDE.md` (and skills) copied into
@@ -215,15 +260,23 @@ Two options, covered in detail in `ARCHITECTURE.md`:
   the project already has a file, so `add` must decrypt it, and `age` reads
   the passphrase from the terminal. Run it from one; only a project's first
   `add` works without.
-- **`podman network create` (or `docker`) errors because `claude-net` or
-  `claude-egress` already exists** — expected on any machine that's already
-  run a session; safe to ignore.
-- **The launch stops with "network 'claude-net' is not internal"** — the
-  network predates the change that stopped sessions reaching the internet
-  around the proxy. Close running sessions and run the two commands the
-  message prints; see [`BUILDING.md`](../BUILDING.md#first-time-network-setup).
+- **`podman network create` (or `docker`) errors because `claude-egress`
+  already exists** — expected on any machine that's already run a session;
+  safe to ignore.
 - **The launch stops with "network 'claude-egress' does not exist"** — run
   the command the message prints, once.
+- **The launch stops with "could not create the session network"**, or
+  networks named `claude-net-<pid>` are left over — a launcher that was
+  killed could not clean up. With no session running, remove the leftover
+  proxies that `podman ps -a --filter name=claude-proxy-` lists, then the
+  networks: `podman network prune --filter label=claude-sandbox=session`.
+- **The launch stops with "line N of … is not valid"** — the local allowlist
+  has a line that is not a section or an exact hostname; see
+  [Allowing more hosts](#allowing-more-hosts).
+- **A local host is listed in the banner but still refused** — the proxy
+  image may predate local allowlists: run `./build.sh squid`. Otherwise the
+  request may not be HTTPS on port 443, or may go to another hostname, which
+  the report at exit shows.
 
 ## Running the test suite
 

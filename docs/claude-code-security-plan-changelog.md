@@ -1414,3 +1414,53 @@ change.
   browser check on one of the two hosts tested and the article on the other.
   S-17 passes in both cases.
 - **Exclusions are still policy, not mechanism**, as in Change 24.
+
+---
+
+### Change 33 — Local Allowlist, One Network per Session, Refused Hosts Reported
+**Affects:** §2.8, §2.9, Phase 5, `start.sh`, `creds.sh`, `squid/`, `tests/`,
+`.github/workflows/`, `README.md`, `BUILDING.md`, `docs/user-guide.md`,
+`docs/squid-proxy-guide.md`.
+Date: 2026-12-28. Issue #175.
+
+**What changed:**
+An untracked file on the host can allow more hosts for one project, or for
+every project on the machine. `start.sh` validates it, mounts the matching
+hosts read-only in the session's proxy, and names them at launch. Each
+session gets an internal network of its own in place of the shared
+`claude-net`. At exit, `start.sh` lists the hosts the proxy refused. The
+design and its alternatives are in
+`docs/designs/0175-local-squid-allowlist.md`.
+
+**Why:** A project whose hosts are blocked may be moved to the host, where no
+control applies. Growing the tracked list for one project opens its hosts to
+every user. Per-project lists need the network change: on a shared network,
+a session could use another session's proxy, and so its list.
+
+**STRIDE mapping (delta only):**
+
+| Threat (STRIDE) | Change |
+|---|---|
+| **Spoofing (S)** | Improved. Sessions no longer share a network, which closes the residual of `0012-squid-proxy-integration.md` §6.2 between sessions. Proxies still share `claude-egress`. |
+| **Tampering (T)** | The proxy's policy gains a mounted part, written by the operator, limited to exact hostnames, read-only and out of the session's reach. More external text can reach a session that has local hosts. |
+| **Repudiation (R)** | Improved in part. Refused hosts are reported at exit; allowed connections are still lost with the proxy container. |
+| **Information Disclosure (I)** | Each local host is one more blind-tunnel channel, in the class accepted in Change 24, for the matching project only. No review applies to it. |
+| **Denial of Service (D)** | An invalid line stops every launch, deliberately. Each launch also uses one subnet of the engine's pool. |
+
+Elevation of Privilege is unaffected. No capability, user, resource limit or
+session mount changes.
+
+**Enforced by:** S-19 (another session's proxy is unreachable by name and by
+address, with positive controls), S-20 (a local host is allowed on port 443
+by the proxy that has it, and refused on another port, over plain HTTP and by
+a proxy without it), C-50 and C-51 (the network's life cycle and the order of
+the launch), C-52 to C-55 (selection, validation, location and staging of the
+local file) and C-56 and C-57 (the exit report). C-50 to C-57 were seen
+failing before the change they cover.
+
+**Residual, not yet closed:**
+- **A local name may resolve to a private address**, which would let a
+  session reach an internal service. Left possible for internal mirrors.
+- **DNS on aardvark-dns 1.4.0** is unchanged (#205).
+- **A launcher killed with `SIGKILL`** leaves its proxy, its network and its
+  staged host list behind. The user guide has the cleanup commands.

@@ -127,7 +127,7 @@ mirror.example.com
 
 A session gets the `[*]` hosts and those of the section whose path, resolved
 with `realpath`, equals its project directory. Paths match exactly, never by
-prefix.
+prefix. A comment starts at the beginning of a line or after white space.
 
 It is not kept in `config/`, although `config.local.sh` is. A session opened
 on this repository can write there, so it could widen its own next launch,
@@ -269,6 +269,8 @@ At launch, `start.sh` prints the local hosts in force:
 ```
 Allowlist: tracked + 3 local (mirror.example.com, www.microsoft.com, xlsxwriter.readthedocs.io)
 ```
+
+Without any, the line reads `Allowlist: tracked only`.
 
 At exit, before the proxy is removed, it prints the hosts the proxy refused:
 

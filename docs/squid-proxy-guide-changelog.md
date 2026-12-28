@@ -236,3 +236,24 @@ The design and its spike are in
 **Security posture:** The allowlist becomes a control on every client rather
 than on cooperative ones. The STRIDE delta is recorded once, as Change 30 of
 `docs/claude-code-security-plan-changelog.md`.
+
+---
+
+### Change 11 — Local Allowlist and One Network per Session
+**Affects:** Scope, Part 2 (architecture), Steps 4 and 5, Part 5
+(maintenance). Date: 2026-12-28. Issue #175.
+
+**What changed:**
+Part 2 and Step 4 describe a network per session, created and removed by
+`start.sh`, instead of a shared `claude-net`. Part 5 adds a host for one
+project through the local allowlist, with no rebuild. Its advice to keep
+several `squid.conf` variants is removed: `start.sh` never had a way to
+select one. Step 5 creates a throwaway internal network, since there is no
+longer a permanent one to test on.
+
+**Why:** The hosts a project needs follow the project, and per-project lists
+are only separate if a session cannot use another session's proxy. The design
+is `docs/designs/0175-local-squid-allowlist.md`.
+
+**Security posture:** The STRIDE delta is recorded once, as Change 33 of
+`docs/claude-code-security-plan-changelog.md`.

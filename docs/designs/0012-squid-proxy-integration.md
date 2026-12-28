@@ -445,11 +445,16 @@ PID); concurrent sessions have distinct names by construction. Residual, pre-exi
 point (not introduced by this design): `claude-net` is a flat bridge network with no additional
 segmentation, so any container on it can in principle address any other container on it by name
 or IP. This predates this design — worth noting for completeness, not a new gap.
+*(2026-12-28: closed between sessions by `0175-local-squid-allowlist.md`, Decision 4. Each
+session has its own network.)*
 
 **Tampering (T).** `squid.conf` is baked into the image at build time, not mounted at runtime —
 the main session container has no path to modify it, since the host `squid/` directory is never
 bind-mounted into any session container. A compromised session has no `docker` socket access and
 cannot exec into or otherwise modify the proxy container.
+*(2026-12-28: `0175-local-squid-allowlist.md`, Decision 3, adds a mounted part: a read-only list
+of hostnames for the project. `squid.conf` itself is still in the image, and the session has no
+path to either.)*
 
 **Repudiation (R).** Primary positive contribution of this design as a whole. `access_log
 stdio:/dev/stdout combined` is captured by Docker's default `json-file` log driver (proxy
@@ -571,6 +576,8 @@ No other row in the existing coverage map changes.
   break-glass procedure: edit `squid.conf`, rebuild `claude-squid` only (seconds — no toolchain),
   the next `start.sh` invocation picks it up automatically. This is an operational habit, not a
   gap to be closed by loosening default policy.
+  *(2026-12-28: for one project, the local allowlist of `0175-local-squid-allowlist.md` replaces
+  this procedure.)*
 - Does not validate behavior under rootless Podman/`slirp4netns` — explicitly deferred to the
   Podman migration SDD, which will use this design (and `test_squid_isolation.bats` against it)
   as the known-good baseline.

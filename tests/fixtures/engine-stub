@@ -10,6 +10,9 @@
 #   ps
 #       Prints the name of each container STUB_LOG shows started detached,
 #       so start.sh's cleanup() finds the proxy it has to remove.
+#   run, with a mount at /etc/squid/local-allowlist
+#       Copies the mounted file, mode kept, to STUB_LOG.allowlist, since
+#       start.sh removes its own copy on exit.
 #
 # STUB_FAIL is a regular expression: a call whose arguments match it exits
 # 125 after being logged. If STUB_LOG is set, each call's arguments are
@@ -23,6 +26,17 @@ fi
 if [ -n "${STUB_FAIL:-}" ] && [[ "$*" =~ $STUB_FAIL ]]; then
     echo "Error: engine-stub: failing '$*'" >&2
     exit 125
+fi
+
+if [ "${1:-}" = run ] && [ -n "${STUB_LOG:-}" ]; then
+    for arg in "$@"; do
+        case "$arg" in
+            *,target=/etc/squid/local-allowlist,*)
+                src="${arg#*source=}"
+                cp -p "${src%%,*}" "${STUB_LOG}.allowlist"
+                ;;
+        esac
+    done
 fi
 
 if [ "${1:-}" = network ] && [ "${2:-}" = inspect ]; then

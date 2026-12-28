@@ -241,6 +241,7 @@ gate. Its ID is unchanged.
 | S-17 | `pmc.ncbi.nlm.nih.gov` reachable | Planning-research-tier allowlist addition from issue #175 resolves and tunnels |
 | S-18 | `aclanthology.org` reachable | Planning-research-tier allowlist addition from issue #175 resolves and tunnels |
 | S-19 | Another session's proxy unreachable | From a client on one session network, the proxy of a second session does not answer by name, by its address on that session's network, or by its address on `claude-egress`. Positive control: each of the three works from a place that should reach it, so a dead proxy fails the test instead of passing it (#175) |
+| S-20 | Local host allowed only where it is mounted | A proxy with `docs.rs` mounted as its local allowlist opens a tunnel to it on port 443, and refuses it on port 8443 and over plain HTTP. A proxy on the image's empty file refuses it (#175) |
 
 Mirrors `docs/squid-proxy-guide.md` Part 3 Step 5 exactly, wrapped as assertions instead of manual `docker logs` inspection.
 
@@ -331,6 +332,10 @@ operator's real `config.local.sh`.
 | C-39 | Argument errors | On stderr, checked before `age` or the store, and naming the command that fixes them |
 | C-50 | A session network of its own, internal | `start.sh` creates `claude-net-<pid>` with `--internal`, starts the proxy on `claude-egress`, connects it, then starts the session, and removes the network after the proxy. It aborts before any `run` when the network is not internal (#200), and before creating anything when `claude-egress` is missing (#175) |
 | C-51 | A failed launch cleans up after itself | With each step made to fail in turn, `start.sh` starts nothing further and removes the proxy and the network it created, never one it did not. The session's exit status is kept, and a network that cannot be removed is reported with the command (#175) |
+| C-52 | Local hosts selected and staged | A project gets the hosts of `[*]` and of the section whose resolved path is its own, not a parent's, a child's or a longer name's. They reach the proxy container alone, read-only and mode 0644, and the staged copy is removed on exit (#175) |
+| C-53 | Invalid allowlist line refused | Each invalid form, in a section for another project, aborts before anything is created and names the line. Control characters in it do not reach the terminal (#175) |
+| C-54 | Allowlist file absent, misplaced or unreadable | Absent, or with nothing for the project: a session with the tracked list only and no mount. Inside the project, directly or through a symlink, or not a readable file: refused (#175) |
+| C-55 | Allowlist location | `LOCAL_ALLOWLIST`, else `XDG_CONFIG_HOME`, else `~/.config`, never merged. A stored credential named `LOCAL_ALLOWLIST` is refused (#175) |
 
 ### 4.7 Group 7 — Documentation Integrity
 

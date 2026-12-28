@@ -53,6 +53,9 @@
 # S-19 covers the separation between sessions (#175, Decision 4): a second
 # proxy and client on a second network, which the first client cannot use.
 #
+# S-20 covers the local allowlist (#175, Decision 3): the second proxy has
+# docs.rs mounted as a local host, as start.sh would, and the first does not.
+#
 # S-12 covers the route around the proxy (#200,
 # docs/designs/0200-egress-only-through-the-proxy.md): from a session image
 # on a session network, no direct connection and no external DNS answer. Its
@@ -146,8 +149,16 @@ setup_file() {
     echo "$proxy_name" > "${BATS_FILE_TMPDIR}/proxy_name"
     engine_network connect "$net" "$proxy_name" >&2
 
+    # S-20's local host, mounted with start.sh's flags. The first proxy runs
+    # on the image's empty file, as a session without local hosts does.
     other_proxy_name="test-claude-squid-other-$$"
-    engine_run -d --name "$other_proxy_name" --network claude-egress claude-squid:test >&2
+    local relabel_arg=""
+    [ "$ENGINE" = "podman" ] && relabel_arg=",relabel=shared"
+    echo "docs.rs" > "${BATS_FILE_TMPDIR}/local-allowlist"
+    chmod 0644 "${BATS_FILE_TMPDIR}/local-allowlist"
+    engine_run -d --name "$other_proxy_name" --network claude-egress \
+        --mount "type=bind,source=${BATS_FILE_TMPDIR}/local-allowlist,target=/etc/squid/local-allowlist,readonly${relabel_arg}" \
+        claude-squid:test >&2
     echo "$other_proxy_name" > "${BATS_FILE_TMPDIR}/other_proxy_name"
     engine_network connect "$other_net" "$other_proxy_name" >&2
 
@@ -674,12 +685,13 @@ except socket.timeout:
     fi
 }
 
-# CONNECT through proxy $2 from container $1. Prints "<curl exit> <CONNECT
-# status>"; --proxy overrides the container's HTTPS_PROXY.
+# CONNECT through proxy $2 from container $1, to $3 (default: a tracked host).
+# Prints "<curl exit> <CONNECT status>"; --proxy overrides the container's
+# HTTPS_PROXY.
 _s_connect_via() {
     local out rc=0
     out="$(engine_exec "$1" curl -sS -m 10 -o /dev/null -w '%{http_connect}' \
-        --proxy "http://$2:3128" https://api.anthropic.com 2> /dev/null)" || rc=$?
+        --proxy "http://$2:3128" "${3:-https://api.anthropic.com}" 2> /dev/null)" || rc=$?
     echo "${rc} ${out:-000}"
 }
 
@@ -724,4 +736,33 @@ _s_address() {
                 ;;
         esac
     done
+}
+
+# bats test_tags=slow
+@test "S-20: a local host is allowed on port 443 by the proxy that has it, and by no other" {
+    # #175, docs/designs/0175-local-squid-allowlist.md, Decision 3. The
+    # allowed request comes first: it shows docs.rs is reachable, so the
+    # refusals below are the policy and not the network.
+    local client other_client proxy other_proxy got
+    client="$(cat "${BATS_FILE_TMPDIR}/client_name")"
+    other_client="$(cat "${BATS_FILE_TMPDIR}/other_client_name")"
+    proxy="$(cat "${BATS_FILE_TMPDIR}/proxy_name")"
+    other_proxy="$(cat "${BATS_FILE_TMPDIR}/other_proxy_name")"
+
+    got="$(_s_connect_via "$other_client" "$other_proxy" https://docs.rs)"
+    if [ "${got#* }" != 200 ]; then
+        echo "the proxy with docs.rs as a local host answered '${got}' (curl exit, CONNECT status), expected 200" >&2
+        return 1
+    fi
+
+    # Refused by the proxy without it, and on another port by the one with it.
+    got="$(_s_connect_via "$client" "$proxy" https://docs.rs)"
+    [ "${got#* }" = 403 ] || { echo "proxy without the local host: '${got}', expected 403" >&2; return 1; }
+    got="$(_s_connect_via "$other_client" "$other_proxy" https://docs.rs:8443)"
+    [ "${got#* }" = 403 ] || { echo "local host on port 8443: '${got}', expected 403" >&2; return 1; }
+
+    # Plain HTTP is not a CONNECT, so the proxy's own status is the response's.
+    got="$(engine_exec "$other_client" curl -sS -m 10 -o /dev/null -w '%{http_code}' \
+        --proxy "http://${other_proxy}:3128" http://docs.rs/ 2> /dev/null)" || true
+    [ "$got" = 403 ] || { echo "local host over plain HTTP: '${got}', expected 403" >&2; return 1; }
 }

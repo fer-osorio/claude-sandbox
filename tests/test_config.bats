@@ -20,7 +20,7 @@
 # check in start.sh succeed and return immediately, with no daemon contacted
 # and nothing actually started. Unlike ENGINE=true, it answers
 # `network inspect --format`, which start.sh reads to refuse a routable
-# claude-net (#200). This exercises the real @name resolution and
+# session network (#200). This exercises the real @name resolution and
 # config.local.sh layering code end to end, still without an engine.
 
 load 'lib/profiles'
@@ -1178,43 +1178,97 @@ STUB
     [ "$status" -eq 0 ]
 }
 
+# Runs start.sh on the fixture project against the engine stub. Arguments are
+# VAR=value settings for the stub.
+_run_session() {
+    : > "$STUB_LOG"
+    run --separate-stderr env -u GH_TOKEN ENGINE="$ENGINE_STUB" "$@" \
+        CREDENTIALS_DIR="${REG_TMPDIR}/store" bash "${REG_TMPDIR}/start.sh" "${REG_TMPDIR}/proj"
+}
+
 # bats test_tags=fast, hostonly
-@test "C-50: start.sh refuses a routable claude-net or a missing claude-egress before starting anything" {
-    # #200: on a routable claude-net the allowlist binds only clients that
-    # honor HTTPS_PROXY (docs/designs/0200-egress-only-through-the-proxy.md,
-    # decision 2). Each refusal must happen before the first `run`, so no
-    # proxy or session ever starts on the wrong topology.
+@test "C-50: start.sh starts a session only on an internal network of its own, with claude-egress present" {
+    # #200: on a routable network the allowlist binds only clients that honor
+    # HTTPS_PROXY (docs/designs/0200-egress-only-through-the-proxy.md,
+    # decision 2). #175 gives each session its own network
+    # (docs/designs/0175-local-squid-allowlist.md, Decision 4). Each refusal
+    # must happen before the first `run`, so no proxy or session ever starts
+    # on the wrong topology.
     bats_require_minimum_version 1.5.0
     _reg_fixture_dir
     _cred_fixture
     export STUB_LOG="${REG_TMPDIR}/engine.log"
 
-    # claude-net exists but routes: the network Podman and Docker create by default.
-    run --separate-stderr env -u GH_TOKEN ENGINE="$ENGINE_STUB" STUB_INTERNAL=false \
-        CREDENTIALS_DIR="${REG_TMPDIR}/store" bash "${REG_TMPDIR}/start.sh" "${REG_TMPDIR}/proj"
+    # The network just created turns out to route.
+    _run_session STUB_INTERNAL=false
     [ "$status" -ne 0 ]
-    [[ "$stderr" == *"network 'claude-net' is not internal"* ]]
-    [[ "$stderr" == *"network create --internal claude-net"* ]]
+    [[ "$stderr" == *"network 'claude-net-"*"' is not internal"* ]]
     ! grep -q '^run ' "$STUB_LOG" || { echo "a container was started:" >&2; cat "$STUB_LOG" >&2; return 1; }
 
-    # claude-net is internal, claude-egress is missing.
-    : > "$STUB_LOG"
-    run --separate-stderr env -u GH_TOKEN ENGINE="$ENGINE_STUB" STUB_NETWORKS=claude-net \
-        CREDENTIALS_DIR="${REG_TMPDIR}/store" bash "${REG_TMPDIR}/start.sh" "${REG_TMPDIR}/proj"
+    # claude-egress is missing: nothing is created either.
+    _run_session STUB_NETWORKS=
     [ "$status" -ne 0 ]
     [[ "$stderr" == *"network 'claude-egress' does not exist"* ]]
     [[ "$stderr" == *"network create claude-egress"* ]]
-    ! grep -q '^run ' "$STUB_LOG" || { echo "a container was started:" >&2; cat "$STUB_LOG" >&2; return 1; }
+    ! grep -qE '^(run|network create) ' "$STUB_LOG" || { echo "something was started or created:" >&2; cat "$STUB_LOG" >&2; return 1; }
 
-    # Both networks as required: the launch proceeds, the proxy is started
-    # on claude-egress and connected to claude-net before the session starts.
-    : > "$STUB_LOG"
-    run env -u GH_TOKEN ENGINE="$ENGINE_STUB" \
-        CREDENTIALS_DIR="${REG_TMPDIR}/store" bash "${REG_TMPDIR}/start.sh" "${REG_TMPDIR}/proj"
+    # As required: the network is created internal, the proxy starts on
+    # claude-egress and joins the network before the session starts on it,
+    # and the network is removed after the proxy.
+    _run_session
     [ "$status" -eq 0 ]
-    run grep -nE '^(run|network connect)' "$STUB_LOG"
-    [ "${#lines[@]}" -eq 3 ]
-    [[ "${lines[0]}" == *"run -d --name claude-proxy-"*"--network claude-egress"* ]]
-    [[ "${lines[1]}" == *"network connect claude-net claude-proxy-"* ]]
-    [[ "${lines[2]}" == *"run --rm"*"--network claude-net"* ]]
+    local net
+    net="$(sed -n 's/^network create .* \(claude-net-[0-9]*\)$/\1/p' "$STUB_LOG")"
+    [ -n "$net" ]
+    run grep -nE '^(run|rm|network (create|connect|rm)) ' "$STUB_LOG"
+    [ "${#lines[@]}" -eq 6 ]
+    [[ "${lines[0]}" == *"network create --internal --label claude-sandbox=session ${net}" ]]
+    [[ "${lines[1]}" == *"run -d --name claude-proxy-"*"--network claude-egress"* ]]
+    [[ "${lines[2]}" == *"network connect ${net} claude-proxy-"* ]]
+    [[ "${lines[3]}" == *"run --rm"*"--network ${net} "* ]]
+    [[ "${lines[4]}" == *"rm claude-proxy-"* ]]
+    [[ "${lines[5]}" == *"network rm ${net}" ]]
+}
+
+# bats test_tags=fast, hostonly
+@test "C-51: a launch that fails at any step removes what it created, and only that" {
+    bats_require_minimum_version 1.5.0
+    _reg_fixture_dir
+    _cred_fixture
+    export STUB_LOG="${REG_TMPDIR}/engine.log"
+
+    # Creation fails, for example because the name is taken: the network is
+    # not this launch's to remove.
+    _run_session STUB_FAIL='^network create '
+    [ "$status" -ne 0 ]
+    [[ "$stderr" == *"could not create the session network 'claude-net-"* ]]
+    ! grep -qE '^(run|network rm) ' "$STUB_LOG" || { cat "$STUB_LOG" >&2; return 1; }
+
+    # The network routes: removed, with no proxy to remove.
+    _run_session STUB_INTERNAL=false
+    [ "$status" -ne 0 ]
+    grep -q '^network rm claude-net-' "$STUB_LOG"
+
+    # The proxy does not start, or does not join the network: no session.
+    local step
+    for step in '^run -d ' '^network connect '; do
+        _run_session STUB_FAIL="$step"
+        [ "$status" -ne 0 ]
+        ! grep -q '^run --rm ' "$STUB_LOG" || { echo "session started after '$step' failed" >&2; return 1; }
+        grep -q '^network rm claude-net-' "$STUB_LOG" || { echo "network left after '$step' failed" >&2; return 1; }
+    done
+    # The last of those had a proxy running.
+    grep -q '^rm claude-proxy-' "$STUB_LOG"
+
+    # The session itself fails: its exit status is kept, and both go.
+    _run_session STUB_FAIL='^run --rm '
+    [ "$status" -eq 125 ]
+    grep -q '^rm claude-proxy-' "$STUB_LOG"
+    grep -q '^network rm claude-net-' "$STUB_LOG"
+
+    # A network that cannot be removed is reported, with the command, and
+    # does not change a successful session's status.
+    _run_session STUB_FAIL='^network rm '
+    [ "$status" -eq 0 ]
+    [[ "$stderr" == *"network rm claude-net-"* ]]
 }

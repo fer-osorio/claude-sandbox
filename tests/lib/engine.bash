@@ -28,15 +28,10 @@ engine_available() {
     "${ENGINE}" info > /dev/null 2>&1
 }
 
-# Creates a network if absent, reuses it otherwise. Never deletes it — both
-# are shared with real developer sessions (SDD §5). claude-net is created
-# internal, as start.sh requires (#200); any other name, such as
-# claude-egress, as a plain bridge. An existing claude-net is not recreated
-# even if it routes: S-12 reports that, since it is the operator's network.
-engine_ensure_network() {
-    local name="${1:-claude-net}" flags=()
-    [ "$name" = claude-net ] && flags=(--internal)
-    if ! "${ENGINE}" network inspect "$name" > /dev/null 2>&1; then
-        "${ENGINE}" network create "${flags[@]}" "$name" > /dev/null
+# Creates claude-egress, the proxies' plain bridge, if absent and reuses it
+# otherwise. Never deletes it: real sessions' proxies share it (SDD §5).
+engine_ensure_egress() {
+    if ! "${ENGINE}" network inspect claude-egress > /dev/null 2>&1; then
+        "${ENGINE}" network create claude-egress > /dev/null
     fi
 }

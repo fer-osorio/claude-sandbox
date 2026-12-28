@@ -2,9 +2,9 @@
 # test_squid_isolation.bats — Group 3: Squid Egress Enforcement (SDD §4.3)
 #
 # Slow tier. Builds a test-tagged Squid image and runs it as a sibling
-# container on the shared networks, as start.sh does: started on
-# claude-egress, then connected to the internal claude-net its clients are
-# on (never deleting either network, per SDD §5; #200). All allowed requests and the one blocked request are made
+# container, as start.sh does: started on the shared claude-egress (never
+# deleted, per SDD §5), then connected to an internal network of its own that
+# its clients are on (#200, #175). All allowed requests and the one blocked request are made
 # in setup_file() so every assertion reads the same accumulated access
 # log. State crosses the setup_file/test/teardown_file process boundary
 # via BATS_FILE_TMPDIR, since each of those runs in its own subshell.
@@ -50,9 +50,12 @@
 # they assert that the policy allows the host, not that the site returns the
 # page asked for: pmc.ncbi.nlm.nih.gov may answer with a browser check.
 #
+# S-19 covers the separation between sessions (#175, Decision 4): a second
+# proxy and client on a second network, which the first client cannot use.
+#
 # S-12 covers the route around the proxy (#200,
 # docs/designs/0200-egress-only-through-the-proxy.md): from a session image
-# on claude-net, no direct connection and no external DNS answer. Its
+# on a session network, no direct connection and no external DNS answer. Its
 # positive control runs the same probes from claude-egress, so a runner with
 # no internet fails S-12 as inconclusive instead of passing it.
 #
@@ -128,17 +131,28 @@ setup_file() {
         return 1
     fi
 
-    engine_ensure_network claude-net
-    engine_ensure_network claude-egress
+    engine_ensure_egress
+    # One internal network per session, as start.sh creates them. The second
+    # is S-19's other session.
+    local net="test-claude-net-$$" other_net="test-claude-net-other-$$" n
+    for n in "$net" "$other_net"; do
+        engine_network create --internal "$n" >&2
+        echo "$n" >> "${BATS_FILE_TMPDIR}/networks"
+    done
     engine_build -t claude-squid:test "$SQUID_DIR" >&2
 
     proxy_name="test-claude-squid-$$"
     engine_run -d --name "$proxy_name" --network claude-egress claude-squid:test >&2
     echo "$proxy_name" > "${BATS_FILE_TMPDIR}/proxy_name"
-    engine_network connect claude-net "$proxy_name" >&2
+    engine_network connect "$net" "$proxy_name" >&2
+
+    other_proxy_name="test-claude-squid-other-$$"
+    engine_run -d --name "$other_proxy_name" --network claude-egress claude-squid:test >&2
+    echo "$other_proxy_name" > "${BATS_FILE_TMPDIR}/other_proxy_name"
+    engine_network connect "$other_net" "$other_proxy_name" >&2
 
     # One client for every request, as a real session has one long-lived
-    # client container. A container starting on claude-net makes aardvark-dns
+    # client container. A container starting makes aardvark-dns
     # 1.4.0 drop queries for several seconds (#101 probe run 39638126824:
     # 10 of 20 lookups lost one or two tries with a container starting, 0 of
     # 20 without). The harness used to start a fresh curl container per
@@ -147,10 +161,14 @@ setup_file() {
     # NONE_NONE/500, after which the retry is answered from Squid's negative
     # cache.
     client_name="test-claude-squid-client-$$"
-    engine_run -d --name "$client_name" --network claude-net \
+    engine_run -d --name "$client_name" --network "$net" \
         --env HTTPS_PROXY="http://${proxy_name}:3128" \
         docker.io/curlimages/curl:latest sleep 86400 >&2
     echo "$client_name" > "${BATS_FILE_TMPDIR}/client_name"
+    other_client_name="test-claude-squid-other-client-$$"
+    engine_run -d --name "$other_client_name" --network "$other_net" \
+        docker.io/curlimages/curl:latest sleep 86400 >&2
+    echo "$other_client_name" > "${BATS_FILE_TMPDIR}/other_client_name"
 
     # S-11's client, started here rather than in the test for the same
     # reason: a container starting inside the test would open the
@@ -158,7 +176,7 @@ setup_file() {
     # fails S-11 alone, not every test in the file.
     if engine_inspect claude-rust > /dev/null 2>&1; then
         rust_client_name="test-claude-squid-rust-$$"
-        engine_run -d --name "$rust_client_name" --network claude-net \
+        engine_run -d --name "$rust_client_name" --network "$net" \
             --env HTTP_PROXY="http://${proxy_name}:3128" \
             --env HTTPS_PROXY="http://${proxy_name}:3128" \
             --env NO_PROXY="localhost,127.0.0.1" \
@@ -173,7 +191,7 @@ setup_file() {
     # route must work for S-12's negative result to mean anything.
     if engine_inspect claude-base > /dev/null 2>&1; then
         session_client_name="test-claude-squid-session-$$"
-        engine_run -d --name "$session_client_name" --network claude-net \
+        engine_run -d --name "$session_client_name" --network "$net" \
             --env HTTP_PROXY="http://${proxy_name}:3128" \
             --env HTTPS_PROXY="http://${proxy_name}:3128" \
             --env NO_PROXY="localhost,127.0.0.1" \
@@ -275,7 +293,8 @@ _s_diagnose() {
 
 teardown_file() {
     local c
-    for c in client_name rust_client_name session_client_name egress_client_name; do
+    for c in client_name rust_client_name session_client_name egress_client_name \
+             other_client_name other_proxy_name; do
         client_name="$(cat "${BATS_FILE_TMPDIR}/${c}" 2>/dev/null || true)"
         if [ -n "$client_name" ] && [[ "$client_name" == test-* ]]; then
             engine_rm -f "$client_name" > /dev/null 2>&1 \
@@ -288,6 +307,12 @@ teardown_file() {
         engine_rm -f "$proxy_name" > /dev/null 2>&1 \
             || echo "WARNING: teardown failed to remove container '$proxy_name'" >&2
     fi
+    # Last: a network with a container on it cannot be removed.
+    while IFS= read -r c; do
+        [[ "$c" == test-* ]] || continue
+        engine_network rm "$c" > /dev/null 2>&1 \
+            || echo "WARNING: teardown failed to remove network '$c'" >&2
+    done < <(cat "${BATS_FILE_TMPDIR}/networks" 2>/dev/null || true)
     engine_rmi -f claude-squid:test > /dev/null 2>&1 \
         || echo "WARNING: teardown failed to remove image 'claude-squid:test'" >&2
 }
@@ -356,7 +381,7 @@ _s_terminal() {
 #
 #   no line at all — the request never reached the proxy, so curl could not
 #   resolve the proxy's own container name. That is aardvark-dns answering
-#   authoritatively for claude-net, and each curl invocation re-resolves
+#   authoritatively for that network, and each curl invocation re-resolves
 #   it, so a short retry is the right response.
 #
 #   a non-terminal line — the proxy parsed the request and reached no
@@ -597,7 +622,7 @@ except socket.timeout:
 '
 
 # bats test_tags=slow
-@test "S-12: a session on claude-net has no route out but the proxy: no direct TCP, no external DNS" {
+@test "S-12: a session on its internal network has no route out but the proxy: no direct TCP, no external DNS" {
     # #200. A literal IP tests the route without DNS; the name tests both.
     # 1.1.1.1 and docs.rs are arbitrary reachable targets, and docs.rs is
     # refused by the allowlist, so neither can pass through the proxy.
@@ -616,7 +641,7 @@ except socket.timeout:
         engine_exec "$egress" curl -sS -k --noproxy '*' -m 10 -o /dev/null "$target" >&2 || rc=$?
         if [ "$rc" -ne 0 ]; then
             echo "inconclusive: direct ${target} from claude-egress failed (curl exit ${rc});" >&2
-            echo "the session-side result would not show that claude-net is what stops it" >&2
+            echo "the session-side result would not show that the internal network is what stops it" >&2
             return 1
         fi
     done
@@ -626,7 +651,7 @@ except socket.timeout:
     rc=0
     engine_exec "$session" curl -sS -k --noproxy '*' -m 10 -o /dev/null https://1.1.1.1/ >&2 || rc=$?
     if [ "$rc" -ne 7 ] && [ "$rc" -ne 28 ]; then
-        echo "direct connection to 1.1.1.1 from claude-net: curl exit ${rc}, expected 7 or 28" >&2
+        echo "direct connection to 1.1.1.1 from the session network: curl exit ${rc}, expected 7 or 28" >&2
         return 1
     fi
 
@@ -634,7 +659,7 @@ except socket.timeout:
     rc=0
     engine_exec "$session" curl -sS --noproxy '*' -m 10 -o /dev/null https://docs.rs/ >&2 || rc=$?
     if [ "$rc" -eq 0 ]; then
-        echo "direct connection to docs.rs from claude-net succeeded" >&2
+        echo "direct connection to docs.rs from the session network succeeded" >&2
         return 1
     fi
 
@@ -644,7 +669,59 @@ except socket.timeout:
     [ -n "$ns" ] || { echo "no nameserver in the session client's resolv.conf" >&2; return 1; }
     answers="$(engine_exec "$session" python3 -c "$_S_DNS_QUERY" "$ns" docs.rs)"
     if [ "$answers" != 0 ] && [ "$answers" != none ]; then
-        echo "resolver ${ns} answered docs.rs with ${answers} record(s): DNS reaches outside claude-net" >&2
+        echo "resolver ${ns} answered docs.rs with ${answers} record(s): DNS reaches outside the session network" >&2
         return 1
     fi
+}
+
+# CONNECT through proxy $2 from container $1. Prints "<curl exit> <CONNECT
+# status>"; --proxy overrides the container's HTTPS_PROXY.
+_s_connect_via() {
+    local out rc=0
+    out="$(engine_exec "$1" curl -sS -m 10 -o /dev/null -w '%{http_connect}' \
+        --proxy "http://$2:3128" https://api.anthropic.com 2> /dev/null)" || rc=$?
+    echo "${rc} ${out:-000}"
+}
+
+_s_address() {
+    engine_inspect "$1" --format "{{(index .NetworkSettings.Networks \"$2\").IPAddress}}"
+}
+
+# bats test_tags=slow
+@test "S-19: a session cannot use another session's proxy, by name or by address" {
+    # #175, docs/designs/0175-local-squid-allowlist.md, Decision 4. Every
+    # route tried from the wrong session is first shown to work from a place
+    # that should have it, so a dead proxy cannot pass for separation.
+    local client other_client egress other_proxy other_net addr egress_addr got target
+    client="$(cat "${BATS_FILE_TMPDIR}/client_name")"
+    other_client="$(cat "${BATS_FILE_TMPDIR}/other_client_name")"
+    egress="$(cat "${BATS_FILE_TMPDIR}/egress_client_name")"
+    other_proxy="$(cat "${BATS_FILE_TMPDIR}/other_proxy_name")"
+    other_net="$(tail -n 1 "${BATS_FILE_TMPDIR}/networks")"
+    addr="$(_s_address "$other_proxy" "$other_net")"
+    egress_addr="$(_s_address "$other_proxy" claude-egress)"
+    [ -n "$addr" ] && [ -n "$egress_addr" ] || {
+        echo "could not read the other proxy's addresses ('${addr}', '${egress_addr}')" >&2
+        return 1
+    }
+
+    for target in "$other_client $other_proxy" "$other_client $addr" "$egress $egress_addr"; do
+        got="$(_s_connect_via ${target})"
+        if [ "${got#* }" != 200 ]; then
+            echo "inconclusive: control '${target}' got curl exit and CONNECT status '${got}', expected 200" >&2
+            return 1
+        fi
+    done
+
+    # 5: the name does not resolve. 7: refused or unreachable. 28: timed out.
+    for target in "$other_proxy" "$addr" "$egress_addr"; do
+        got="$(_s_connect_via "$client" "$target")"
+        case "${got%% *}" in
+            5|7|28) ;;
+            *)
+                echo "the other session's proxy answered at ${target}: curl exit and CONNECT status '${got}'" >&2
+                return 1
+                ;;
+        esac
+    done
 }

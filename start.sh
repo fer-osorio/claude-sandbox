@@ -29,13 +29,14 @@
 #   ./start.sh @mylib                       — registry path + registry profile
 #   ./start.sh @mylib base                  — registry path, profile overridden
 #
-# Before running this for the first time, create the two networks:
-#   podman network create --internal claude-net
+# Before running this for the first time, create the proxies' network:
 #   podman network create claude-egress
 #   (or the same with docker, under ENGINE=docker)
-# claude-net has no route out; sessions join only it. The proxy joins both,
-# so it is the only way out. A routable claude-net is refused below.
-# See docs/designs/0200-egress-only-through-the-proxy.md.
+# Each session also gets a network of its own, claude-net-<pid>, created and
+# removed here. It has no route out and only the session and its proxy join
+# it, so the proxy is the only way out and no session reaches another's. See
+# docs/designs/0200-egress-only-through-the-proxy.md and
+# docs/designs/0175-local-squid-allowlist.md, Decision 4.
 #
 # Profile list, image prefix, engine default, and resource/log-driver
 # settings come from config.sh (and optionally config.local.sh, gitignored,
@@ -190,23 +191,6 @@ if ! "$ENGINE" image inspect "$IMAGE_NAME" > /dev/null 2>&1; then
     exit 1
 fi
 
-# On a routable claude-net, a session reaches any host by ignoring
-# HTTPS_PROXY, and the allowlist binds only clients that honor it (#200).
-# Refused rather than repaired: the networks are operator-created, and
-# recreating one under running sessions would cut them off.
-if ! "$ENGINE" network inspect claude-net > /dev/null 2>&1; then
-    echo "Error: network 'claude-net' does not exist." >&2
-    echo "Create it with: $ENGINE network create --internal claude-net" >&2
-    exit 1
-fi
-if [ "$("$ENGINE" network inspect claude-net --format '{{.Internal}}')" != "true" ]; then
-    echo "Error: network 'claude-net' is not internal, so a session could reach the internet without the proxy." >&2
-    echo "Recreate it, with no session running:" >&2
-    echo "  $ENGINE network rm claude-net" >&2
-    echo "  $ENGINE network create --internal claude-net" >&2
-    echo "See docs/designs/0200-egress-only-through-the-proxy.md." >&2
-    exit 1
-fi
 if ! "$ENGINE" network inspect claude-egress > /dev/null 2>&1; then
     echo "Error: network 'claude-egress' does not exist." >&2
     echo "Create it with: $ENGINE network create claude-egress" >&2
@@ -224,7 +208,7 @@ GLOBAL_BASE="${SANDBOX_DIR}/global-claude"
 
 echo "Project:  $PROJECT_DIR"
 echo "Image:    $IMAGE_NAME"
-echo "Network:  claude-net (internal), out only via ${SQUID_IMAGE_NAME} on claude-egress (see squid/squid.conf for allowlist)"
+echo "Network:  claude-net-$$ (internal, this session only), out only via ${SQUID_IMAGE_NAME} on claude-egress (see squid/squid.conf for allowlist)"
 
 if [ -d "$GLOBAL_BASE" ]; then
     echo "Global:   $GLOBAL_BASE"
@@ -406,7 +390,13 @@ if [ ${#CRED_NAMES[@]} -gt 0 ]; then
     unset _cred_list
 fi
 
+# Both set after the credentials are exported above, so a stored credential of
+# the same name cannot change them.
 PROXY_NAME="claude-proxy-$$"
+SESSION_NET="claude-net-$$"
+# Set once this launch has created SESSION_NET, so cleanup() never removes a
+# network that was already there under the same name.
+SESSION_NET_CREATED=""
 
 # Guaranteed teardown regardless of how the script exits (normal completion,
 # main-container failure, or Ctrl+C) — a plain "stop after" line only runs
@@ -418,6 +408,13 @@ cleanup() {
     if "$ENGINE" ps -a --format '{{.Names}}' | grep -qx "$PROXY_NAME"; then
         "$ENGINE" stop "$PROXY_NAME" > /dev/null 2>&1 || true
         "$ENGINE" rm "$PROXY_NAME" > /dev/null 2>&1 || true
+    fi
+    # After the proxy: a network with a container on it cannot be removed.
+    # Never forced, since Podman's -f would remove those containers too.
+    if [ -n "$SESSION_NET_CREATED" ] \
+        && ! "$ENGINE" network rm "$SESSION_NET" > /dev/null 2>&1; then
+        echo "Warning: could not remove the session network '$SESSION_NET'." >&2
+        echo "Remove it once nothing uses it: $ENGINE network rm $SESSION_NET" >&2
     fi
     if [ -n "${GLOBAL_STAGE:-}" ]; then
         rm -rf "$GLOBAL_STAGE"
@@ -474,9 +471,26 @@ fi
 PROXY_LOG_ARGS=(--log-driver json-file --log-opt "max-size=${PROXY_LOG_MAX_SIZE}" --log-opt "max-file=${PROXY_LOG_MAX_FILE}")
 MAIN_LOG_ARGS=(--log-driver json-file --log-opt "max-size=${MAIN_LOG_MAX_SIZE}" --log-opt "max-file=${MAIN_LOG_MAX_FILE}")
 
+# On a routable network, a session reaches any host by ignoring HTTPS_PROXY,
+# and the allowlist binds only clients that honor it (#200). So Internal is
+# read back from the network just created rather than assumed from the flag.
+if ! "$ENGINE" network create --internal --label claude-sandbox=session "$SESSION_NET" > /dev/null; then
+    echo "Error: could not create the session network '$SESSION_NET'." >&2
+    echo "If earlier launches left networks behind, list them with:" >&2
+    echo "  $ENGINE network ls --filter label=claude-sandbox=session" >&2
+    exit 1
+fi
+SESSION_NET_CREATED=1
+if [ "$("$ENGINE" network inspect "$SESSION_NET" --format '{{.Internal}}')" != "true" ]; then
+    echo "Error: network '$SESSION_NET' is not internal, so the session could reach the internet without the proxy." >&2
+    echo "Fail-closed per docs/designs/0200-egress-only-through-the-proxy.md — aborting session." >&2
+    exit 1
+fi
+
 # The proxy starts on claude-egress, its route out, and is then connected to
-# claude-net, where sessions reach it by name. A failed connect leaves a
-# proxy the session cannot reach; it aborts, and cleanup() removes the proxy.
+# the session's network, where the session reaches it by name. A failed
+# connect leaves a proxy the session cannot reach; it aborts, and cleanup()
+# removes the proxy.
 echo "Starting Squid proxy ($PROXY_NAME)..."
 if ! "$ENGINE" run -d \
     --name "$PROXY_NAME" \
@@ -489,8 +503,8 @@ if ! "$ENGINE" run -d \
     echo "Fail-closed per docs/designs/0012-squid-proxy-integration.md §6.3 — aborting session." >&2
     exit 1
 fi
-if ! "$ENGINE" network connect claude-net "$PROXY_NAME" > /dev/null; then
-    echo "Error: could not connect the Squid proxy to claude-net." >&2
+if ! "$ENGINE" network connect "$SESSION_NET" "$PROXY_NAME" > /dev/null; then
+    echo "Error: could not connect the Squid proxy to '$SESSION_NET'." >&2
     echo "Fail-closed per docs/designs/0012-squid-proxy-integration.md §6.3 — aborting session." >&2
     exit 1
 fi
@@ -501,7 +515,7 @@ fi
     --name "claude-$(basename "$PROJECT_DIR")-$(date +%s)" \
     "${MOUNT_ARGS[@]}" \
     "${ENV_ARGS[@]}" \
-    --network claude-net \
+    --network "$SESSION_NET" \
     --env HTTP_PROXY="http://$PROXY_NAME:3128" \
     --env HTTPS_PROXY="http://$PROXY_NAME:3128" \
     --env NO_PROXY="localhost,127.0.0.1" \

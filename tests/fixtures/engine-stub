@@ -1,36 +1,48 @@
 #!/usr/bin/env bash
 # engine-stub — stands in for podman or docker in the hostonly start.sh tests
-# (tests/test_config.bats). Every command succeeds and prints nothing, except
-# `network inspect <name> [--format ...]`, which answers from:
+# (tests/test_config.bats). Every command succeeds and prints nothing, except:
 #
-#   STUB_NETWORKS  space-separated networks that exist
-#                  (default: claude-net claude-egress)
-#   STUB_INTERNAL  what --format prints for claude-net (default: true);
-#                  any other network prints false
+#   network inspect <name> [--format ...]
+#       A session network, claude-net-<pid>, always exists and prints
+#       STUB_INTERNAL (default: true). Any other name must be listed in
+#       STUB_NETWORKS (default: claude-egress) and prints false. A missing
+#       network exits 125, as podman does.
+#   ps
+#       Prints the name of each container STUB_LOG shows started detached,
+#       so start.sh's cleanup() finds the proxy it has to remove.
 #
-# A missing network exits 125, as podman does. If STUB_LOG is set, each call's
-# arguments are appended to it, one call per line, so a test can assert which
-# commands were or were not issued.
+# STUB_FAIL is a regular expression: a call whose arguments match it exits
+# 125 after being logged. If STUB_LOG is set, each call's arguments are
+# appended to it, one call per line, so a test can assert which commands were
+# or were not issued.
 
 if [ -n "${STUB_LOG:-}" ]; then
     printf '%s\n' "$*" >> "$STUB_LOG"
 fi
 
+if [ -n "${STUB_FAIL:-}" ] && [[ "$*" =~ $STUB_FAIL ]]; then
+    echo "Error: engine-stub: failing '$*'" >&2
+    exit 125
+fi
+
 if [ "${1:-}" = network ] && [ "${2:-}" = inspect ]; then
-    name="${3:-}"
-    case " ${STUB_NETWORKS-claude-net claude-egress} " in
-        *" ${name} "*) ;;
-        *) echo "Error: network ${name}: unable to find network" >&2; exit 125 ;;
-    esac
-    case " $* " in
-        *" --format "*)
-            if [ "$name" = claude-net ]; then
-                echo "${STUB_INTERNAL:-true}"
-            else
-                echo false
-            fi
+    name="${3:-}" internal=false
+    case "$name" in
+        claude-net-*) internal="${STUB_INTERNAL:-true}" ;;
+        *)
+            case " ${STUB_NETWORKS-claude-egress} " in
+                *" ${name} "*) ;;
+                *) echo "Error: network ${name}: unable to find network" >&2; exit 125 ;;
+            esac
             ;;
     esac
+    case " $* " in
+        *" --format "*) echo "$internal" ;;
+    esac
+fi
+
+if [ "${1:-}" = ps ] && [ -f "${STUB_LOG:-}" ]; then
+    sed -n 's/^run -d --name \([^ ]*\) .*/\1/p' "$STUB_LOG"
 fi
 
 exit 0
